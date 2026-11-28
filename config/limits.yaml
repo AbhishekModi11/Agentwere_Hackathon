@@ -1,0 +1,5 @@
+max_cost_usd: 0.25
+max_steps: 12
+max_wall_time_seconds: 120
+tool_timeout_seconds: 5
+alert_error_rate_threshold: 0.10

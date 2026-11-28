@@ -1,0 +1,22 @@
+[project]
+name = "firstresponder"
+version = "0.1.0"
+description = "Sandboxed on-call incident response for developer workflows"
+requires-python = ">=3.11"
+dependencies = [
+    "pydantic>=2,<3",
+    "pydantic-settings[yaml]>=2.8,<3",
+]
+
+[dependency-groups]
+dev = ["pytest>=8", "ruff>=0.11"]
+
+[build-system]
+requires = ["hatchling>=1.27"]
+build-backend = "hatchling.build"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.ruff]
+target-version = "py311"
