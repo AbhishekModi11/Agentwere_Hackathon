@@ -11,7 +11,7 @@ Execute one task at a time and tick it off. Hours are budgets from kickoff (Nov 
 
 ## Phase 2: Safe core (hours 10-24)
 
-- [ ] **T5. Policy engine.** Allowlist, risk classes, destructive-pattern block, default deny, plus unit tests. [R4.1, R4.2, R4.3, R4.4]
+- [x] **T5. Policy engine.** Allowlist, risk classes, destructive-pattern block, default deny, plus unit tests. [R4.1, R4.2, R4.3, R4.4, R4.7]
 - [ ] **T6. Tool gateway.** Single call path: policy check, timeout, retry/backoff, malformed-data handling, tracing. [R6.1, R6.2]
 - [ ] **T7. Read tools.** `read_logs`, `read_metrics`, `list_deploys`, `get_deploy_diff` with size caps. [R2.1]
 - [ ] **T8. Sanitizer.** Untrusted-data wrapping plus injection-suspected flagging. Done when a hostile log line is flagged and not obeyed. [R5]

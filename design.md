@@ -51,10 +51,12 @@ The model never calls tools directly. It returns a structured proposal (`tool`, 
 |---|---|---|
 | `read_logs`, `read_metrics`, `list_deploys`, `get_deploy_diff` | read | Auto-allow, size-capped |
 | `post_channel` | low | Auto-allow to mock channel only |
-| `rollback(service, to_version)` | high | Needs approval unless service is in `sandbox` and target is the immediately previous version (auto-approve in demo mode, logged as `policy_auto_approved`) |
+| `rollback(service, to_version)` | high | Block targets outside the allowlisted run service. Apply R4.7 when `auto_approve_rollback` is enabled (default). Log automatic approval as `policy_auto_approved`. |
 | `restart(service)` | high | Needs approval |
 | Anything with delete / drop / force / `rm -rf` | blocked | Never runs, trace `policy_blocked` |
 | Any tool not listed | blocked | Default deny |
+
+The gateway builds run context from trusted state and dispatches only the operation checked by policy. It uses normalized tool and enum selectors and resolves service identifiers against the trusted run service. Rollback service and version identifiers retain their exact spelling for dispatch and approval binding. The local mock channel treats `post_channel.text` as inert text, capped at 2,000 characters.
 
 ## 5. Run state machine
 
@@ -79,7 +81,7 @@ Types: `incident_started`, `observation`, `hypothesis`, `decision`, `tool_call`,
 - **Structured outputs only.** The model returns JSON validated by a schema; parse failures retry once, then escalate.
 - **Kill switch by task cancellation.** Each tool call runs as an asyncio task under one run-level task group. The kill switch cancels the group, and the subprocess calls are killed with it.
 - **Deterministic demo.** Fixed seed and fixed bug make runs repeatable for the video and for judges.
-- **Single write action.** Only `rollback` can change the system, which keeps the safety story simple.
+- **Single write action.** `rollback` is the only implemented action that changes the service. Policy classifies `restart` as requiring approval, and the sandbox provides no restart tool.
 
 ## 8. Trap Pack handling
 
