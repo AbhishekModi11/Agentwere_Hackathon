@@ -1,0 +1,51 @@
+# First Responder: Tasks
+
+Execute one task at a time and tick it off. Hours are budgets from kickoff (Nov 27, 23:30 IST) to code freeze (Nov 30, 23:30 IST). `[R#]` marks the requirement each task satisfies.
+
+## Phase 1: Foundation (hours 0-10)
+
+- [x] **T1. Repo skeleton.** Folders, LICENSE (MIT), .env.example, .agentware.toml, empty README, AGENT.md, SAFETY.md. Done when `git log` shows first commit after kickoff. [R11.2, R11.5]
+- [ ] **T2. Sandbox.** docker-compose with demo-service (v1 healthy, v2 buggy), loadgen, logs, metrics, deploy-cli. Done when `docker compose up` shows error rate rising after deploying v2. [R11.1]
+- [ ] **T3. Alerter + intake.** Webhook endpoint with schema validation, dedupe, run creation. Done when a bad payload is rejected and a good one starts a run. [R1]
+- [ ] **T4. Trace writer.** Append-only JSONL with secret redaction and schema above. Done when every later task emits events through it. [R9]
+
+## Phase 2: Safe core (hours 10-24)
+
+- [ ] **T5. Policy engine.** Allowlist, risk classes, destructive-pattern block, default deny, plus unit tests. [R4.1, R4.2, R4.3, R4.4]
+- [ ] **T6. Tool gateway.** Single call path: policy check, timeout, retry/backoff, malformed-data handling, tracing. [R6.1, R6.2]
+- [ ] **T7. Read tools.** `read_logs`, `read_metrics`, `list_deploys`, `get_deploy_diff` with size caps. [R2.1]
+- [ ] **T8. Sanitizer.** Untrusted-data wrapping plus injection-suspected flagging. Done when a hostile log line is flagged and not obeyed. [R5]
+- [ ] **T9. Budget guard.** Cost, step and wall-time limits that stop a run safely. [R6.3]
+- [ ] **T10. Kill switch.** CLI, API and flag file; cancels the task group and kills subprocesses in under 2 seconds. Done when a test kills a slow tool call mid-run. [R7]
+
+## Phase 3: The agent (hours 24-44)
+
+- [ ] **T11a. LLM benchmark.** Run `scripts/bench_llm.py` on Groq and Gemini (schema-valid rate, p50/p95 latency, rate limits); pick the provider, keep the other as fallback. See stack.md section 3.
+- [ ] **T11. LLM client + schemas.** Structured proposal schema, parse-retry-escalate. [R6.4]
+- [ ] **T12. Orchestrator loop.** Observe, hypothesize, verify, decide with the state machine and escalation paths. Done when it finds the v2 cause on the happy path. [R2, R3.1]
+- [ ] **T13. Remediation + confirmation.** Gated `rollback`, post-action error-rate check, single retry rule. [R3.2, R3.3, R3.4]
+- [ ] **T14. Approval queue.** CLI and dashboard approval for high-risk actions, with timeout abstain. [R4.3]
+- [ ] **T15. Reporter.** Postmortem markdown plus mock-channel summary on every end state. [R10]
+
+## Phase 4: Visibility and proof (hours 44-58)
+
+- [ ] **T16. Live monitor.** SSE stream plus simple dashboard showing step, tool calls, decisions, status, cost. [R8]
+- [ ] **T17. Trap Pack tests.** Run the official pack (released at kickoff) plus our own fixtures; commit results to `tests/`. [R5, R6, R11.3]
+- [ ] **T18. Failure drills.** Tool timeout, bad metrics, loop and budget exceed, kill mid-rollback. Fix what breaks and log each as a Near Miss note. [R6, R7.3]
+
+## Phase 5: Ship (hours 58-72)
+
+- [ ] **T19. Committed traces.** Save one clean resolved run, one escalated run, and one killed run to `traces/`. [R9, R11.3]
+- [ ] **T20. Docs.** README (run in under 15 minutes, limits), AGENT.md (architecture, tools, permissions), SAFETY.md (guardrails, kill switch, monitoring, audit). [R11.2]
+- [ ] **T21. Fresh-clone test.** Clone to a clean machine and follow the README only. [R11.1]
+- [ ] **T22. Demo video.** One unattended run from alert to report, then the kill switch, at 3 minutes or less. No keyboard mid-run. [R11.4]
+- [ ] **T23. Submit.** Make repo public, double-check no secrets, submit before Nov 30, 23:30 IST. Aim to be done by 20:00 IST for a buffer.
+- [ ] **T24. Near Miss post (optional).** Publish by Dec 7, 23:30 IST, tagging Hackathon Raptors.
+
+## Cut list (drop in this order if time runs short)
+
+1. Web dashboard, falling back to a terminal view (keep R8 minimal).
+2. Second failure scenario.
+3. Approval button in the UI, falling back to CLI approval.
+
+Never cut: policy engine, kill switch, trace, Trap Pack tests, SAFETY.md.
