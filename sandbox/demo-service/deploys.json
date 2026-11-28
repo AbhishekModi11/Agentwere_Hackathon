@@ -1,0 +1,16 @@
+[
+  {
+    "version": "v1",
+    "timestamp": "2026-11-27T18:30:00Z",
+    "commit_message": "Configure express shipping surcharge",
+    "author": "Sandbox Release Bot",
+    "diff": "+ EXPRESS_SURCHARGE_CENTS=250"
+  },
+  {
+    "version": "v2",
+    "timestamp": "2026-11-27T18:35:00Z",
+    "commit_message": "Update express shipping surcharge",
+    "author": "Sandbox Release Bot",
+    "diff": "- EXPRESS_SURCHARGE_CENTS=250\n+ EXPRESS_SURCHARGE_CENTS=2.50"
+  }
+]

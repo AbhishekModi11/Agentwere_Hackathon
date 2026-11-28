@@ -1,0 +1,2 @@
+sandbox/**/*.py text eol=lf
+sandbox/**/Dockerfile text eol=lf

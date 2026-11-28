@@ -1,4 +1,7 @@
-.PHONY: test lint
+.PHONY: test lint sandbox-up
+
+sandbox-up:
+	docker compose -p firstresponder-sandbox -f docker-compose.yml up -d
 
 test:
 	uv run pytest -q

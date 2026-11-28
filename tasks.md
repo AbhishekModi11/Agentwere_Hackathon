@@ -5,7 +5,7 @@ Execute one task at a time and tick it off. Hours are budgets from kickoff (Nov 
 ## Phase 1: Foundation (hours 0-10)
 
 - [x] **T1. Repo skeleton.** Folders, LICENSE (MIT), .env.example, .agentware.toml, empty README, AGENT.md, SAFETY.md. Done when `git log` shows first commit after kickoff. [R11.2, R11.5]
-- [ ] **T2. Sandbox.** docker-compose with demo-service (v1 healthy, v2 buggy), loadgen, logs, metrics, deploy-cli. Done when `docker compose up` shows error rate rising after deploying v2. [R11.1]
+- [x] **T2. Sandbox.** docker-compose with demo-service (v1 healthy, v2 buggy), loadgen, logs, metrics, deploy-cli. Done when `docker compose up` shows error rate rising after deploying v2. [R11.1]
 - [ ] **T3. Alerter + intake.** Webhook endpoint with schema validation, dedupe, run creation. Done when a bad payload is rejected and a good one starts a run. [R1]
 - [ ] **T4. Trace writer.** Append-only JSONL with secret redaction and schema above. Done when every later task emits events through it. [R9]
 

@@ -1,0 +1,32 @@
+name: firstresponder-sandbox
+
+services:
+  demo-service:
+    build: ./sandbox/demo-service
+    ports:
+      - "127.0.0.1:${FIRSTRESPONDER_PORT:-8000}:8000"
+    volumes:
+      - data:/data
+    healthcheck:
+      test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8000/health', timeout=2).close()"]
+      interval: 2s
+      timeout: 3s
+      retries: 15
+  loadgen:
+    build: ./sandbox/loadgen
+    depends_on:
+      demo-service:
+        condition: service_healthy
+    environment:
+      REQUESTS_PER_SECOND: "${FIRSTRESPONDER_RPS:-10}"
+  deploy-cli:
+    profiles: ["tools"]
+    build: ./sandbox/deploy-cli
+    depends_on:
+      demo-service:
+        condition: service_healthy
+    volumes:
+      - data:/data
+
+volumes:
+  data:
