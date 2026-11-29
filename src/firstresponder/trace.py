@@ -17,6 +17,34 @@ from firstresponder.schemas.trace_events import TraceEvent
 _KEY_PATTERN = r"(?:gsk_|AIza|sk-)[A-Za-z0-9_-]+"
 _SECRET_ENV_NAME = re.compile(r"KEY|TOKEN|SECRET", re.IGNORECASE)
 _REDACTED = "[REDACTED]"
+_EVIDENCE_LINE_LIMIT = 16 * 1024
+
+
+def _encode_event(event: TraceEvent) -> bytes:
+    return event.model_dump_json(exclude_none=True).encode("utf-8") + b"\n"
+
+
+def _bound_evidence(event: TraceEvent, line: bytes) -> tuple[TraceEvent, bytes]:
+    """Keep whole evidence fields within the redacted JSONL byte limit (R9.2)."""
+    if event.evidence is None or len(line) <= _EVIDENCE_LINE_LIMIT:
+        return event, line
+
+    truncated = event.model_copy(update={"evidence": {}, "evidence_truncated": True})
+    base_size = len(_encode_event(truncated))
+    if base_size > _EVIDENCE_LINE_LIMIT:
+        truncated = truncated.model_copy(update={"evidence": None})
+        return truncated, _encode_event(truncated)
+
+    remaining = _EVIDENCE_LINE_LIMIT - base_size
+    kept: dict[str, JsonValue] = {}
+    for key, value in event.evidence.items():
+        field = truncated.model_copy(update={"evidence": {key: value}})
+        field_size = len(_encode_event(field)) - base_size + bool(kept)
+        if field_size <= remaining:
+            kept[key] = value
+            remaining -= field_size
+    truncated = truncated.model_copy(update={"evidence": kept})
+    return truncated, _encode_event(truncated)
 
 
 class TraceWriter:
@@ -61,7 +89,7 @@ class TraceWriter:
                 type=self._redact_text(type),
                 **{name: self._redact(value) for name, value in fields.items()},
             )
-            line = event.model_dump_json(exclude_none=True).encode("utf-8") + b"\n"
+            event, line = _bound_evidence(event, _encode_event(event))
             self._path.parent.mkdir(parents=True, exist_ok=True)
             with self._path.open("a+b") as stream:
                 stream.seek(0, os.SEEK_END)

@@ -70,10 +70,14 @@ Any state can move to `KILLED` or `FAILED`. Every transition is a trace event.
 {"ts": "...", "run_id": "...", "seq": 12, "type": "tool_call",
  "state": "VERIFYING", "tool": "read_logs", "args": {},
  "result_ref": "...", "policy": "allow", "cost_usd": 0.004,
- "flags": ["injection_suspected"]}
+ "flags": ["injection_suspected"], "attempt": 1, "rule_id": "R4.1"}
 ```
 
-Types: `incident_started`, `observation`, `hypothesis`, `decision`, `tool_call`, `tool_result`, `policy_blocked`, `approval_requested`, `approval_granted`, `injection_suspected`, `budget_exceeded`, `killed`, `run_ended`.
+Gateway events can include an action `status`, a `reason`, an `attempt` starting at 1, the policy `rule_id`, and the queue's `approval_id`. These fields are optional in existing and new trace records.
+
+A successful `tool_result` persists validated, sanitizer-wrapped `evidence` linked by `result_ref`. The trace writer redacts the evidence and caps evidence-bearing JSONL records at 16 KB, including metadata and the line ending. When fields are omitted to fit the limit, `evidence_truncated` is true. Evidence read from the trace is untrusted data.
+
+Types: `incident_started`, `observation`, `hypothesis`, `decision`, `tool_call`, `tool_retry`, `tool_result`, `policy_blocked`, `policy_auto_approved`, `approval_requested`, `approval_granted`, `injection_suspected`, `budget_exceeded`, `killed`, `run_ended`.
 
 ## 7. Key decisions
 

@@ -19,3 +19,10 @@ class TraceEvent(BaseModel):
     policy: str | None = None
     cost_usd: float | None = Field(default=None, ge=0, allow_inf_nan=False)
     flags: list[str] | None = None
+    status: str | None = None
+    reason: str | None = None
+    attempt: int | None = Field(default=None, ge=1)
+    rule_id: str | None = None
+    approval_id: str | None = None
+    evidence: dict[str, JsonValue] | None = None
+    evidence_truncated: bool | None = None

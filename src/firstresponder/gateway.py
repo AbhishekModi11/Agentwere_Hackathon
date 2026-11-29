@@ -1,0 +1,302 @@
+"""Gate sandbox tool calls through policy, execution and tracing (R4, R6, R9)."""
+
+import asyncio
+from collections.abc import Callable
+from contextlib import suppress
+from typing import Protocol
+from uuid import uuid4
+
+from httpx import TransportError
+from pydantic import BaseModel, JsonValue, TypeAdapter
+
+from firstresponder import policy
+from firstresponder.policy import Decision, PolicyResult
+from firstresponder.schemas.tool_args import RunContext, ServiceArgs, ToolCall
+from firstresponder.schemas.tool_results import ToolResult, ToolStatus
+from firstresponder.trace import TraceWriter
+
+_SANITIZED_OUTPUT = TypeAdapter(tuple[dict[str, JsonValue], list[str]])
+
+
+class Tool(Protocol):
+    """Sandbox tool registered by trusted code (R4.1, R6.2)."""
+
+    name: str
+    timeout_s: float
+    output_model: type[BaseModel]
+    read_only: bool = False
+
+    async def run(self, args: dict[str, object]) -> dict[str, object]: ...
+
+
+class Sanitizer(Protocol):
+    """Wrap evidence before it leaves the gateway (R5, R6.2)."""
+
+    def wrap(
+        self, tool: str, data: dict[str, JsonValue]
+    ) -> tuple[dict[str, JsonValue], list[str]]: ...
+
+
+class Budget(Protocol):
+    """Refuse work by raising from either budget hook (R6.3)."""
+
+    def charge(self, kind: str, amount: float) -> None: ...
+
+    def check(self) -> None: ...
+
+
+class KillSwitch(Protocol):
+    """Gate new work when engaged (R7.2)."""
+
+    def is_engaged(self) -> bool: ...
+
+
+class Approvals(Protocol):
+    """Request approval for the exact call bound by policy (R4.3)."""
+
+    def request(
+        self, run_id: str, call: ToolCall, policy_result: PolicyResult
+    ) -> str: ...
+
+
+class _DefaultSanitizer:
+    def wrap(
+        self, tool: str, data: dict[str, JsonValue]
+    ) -> tuple[dict[str, JsonValue], list[str]]:
+        return data, []
+
+
+class _DefaultBudget:
+    def charge(self, kind: str, amount: float) -> None:
+        pass
+
+    def check(self) -> None:
+        pass
+
+
+class _DefaultKillSwitch:
+    def is_engaged(self) -> bool:
+        return False
+
+
+class _DefaultApprovals:
+    def request(self, run_id: str, call: ToolCall, policy_result: PolicyResult) -> str:
+        return uuid4().hex
+
+
+def _prepare_call(name: str, call: ToolCall, ctx: RunContext) -> ToolCall:
+    """Dispatch the selectors checked by policy and preserve rollback binding (R4.1)."""
+    schema, _ = policy._TOOLS[name]
+    args = schema.model_validate(
+        {
+            key: policy._identifier(value)
+            if key in policy._IDENTIFIER_FIELDS and isinstance(value, str)
+            else value
+            for key, value in call.args.items()
+        }
+    )
+    dispatch_args = args.model_dump(mode="json", exclude_none=True)
+    if isinstance(args, ServiceArgs):
+        if args.service != policy._identifier(ctx.service):
+            raise ValueError("Invalid service binding")
+        dispatch_args["service"] = ctx.service
+    if name == "rollback":
+        if (
+            call.args["service"] != ctx.service
+            or ctx.service not in ctx.sandbox_allowlist
+        ):
+            raise ValueError("Invalid rollback binding")
+        dispatch_args["to_version"] = call.args["to_version"]
+    return ToolCall(tool=name, args=dispatch_args)
+
+
+class Gateway:
+    """Run only registered, policy-checked sandbox tools (R4, R6, R9)."""
+
+    def __init__(
+        self,
+        trace: TraceWriter,
+        tools: dict[str, Tool],
+        evaluate: Callable[[ToolCall, RunContext], PolicyResult] = policy.evaluate,
+        sanitizer: Sanitizer | None = None,
+        budget: Budget | None = None,
+        killswitch: KillSwitch | None = None,
+        approvals: Approvals | None = None,
+        retries: int = 2,
+        backoff_s: float = 0.2,
+    ) -> None:
+        if not 0 <= retries <= 2 or backoff_s < 0:
+            raise ValueError("Expected 0–2 retries and nonnegative backoff")
+        self._trace = trace
+        self._tools = dict(tools)
+        self._evaluate = evaluate
+        self._sanitizer = sanitizer if sanitizer is not None else _DefaultSanitizer()
+        self._budget = budget if budget is not None else _DefaultBudget()
+        self._killswitch = (
+            killswitch if killswitch is not None else _DefaultKillSwitch()
+        )
+        self._approvals = approvals if approvals is not None else _DefaultApprovals()
+        self._retries = retries
+        self._backoff_s = backoff_s
+
+    async def call(self, ctx: RunContext, run_id: str, call: ToolCall) -> ToolResult:
+        """Authorize, invoke and trace one proposed call (R4, R6, R9.1)."""
+        try:
+            name = policy._identifier(call.tool)
+        except (AttributeError, ValueError):
+            name = "<invalid>"
+        decision = "not_evaluated"
+        rule_id = None
+        approval_id = None
+        ref = None
+        attempt = None
+
+        def record(event_type: str, **fields: object) -> None:
+            self._trace.write(
+                run_id,
+                event_type,
+                tool=name,
+                policy=decision,
+                rule_id=rule_id,
+                **fields,
+            )
+
+        def finish(
+            status: ToolStatus,
+            reason: str | None = None,
+            *,
+            data: dict[str, JsonValue] | None = None,
+            flags: list[str] | None = None,
+        ) -> ToolResult:
+            result = ToolResult(
+                status=status,
+                tool=name,
+                data=data,
+                reason=reason,
+                evidence_id=ref if status == "ok" else None,
+                policy_rule_id=rule_id,
+                flags=flags or [],
+            )
+            record(
+                "tool_result",
+                status=status,
+                reason=reason,
+                result_ref=ref,
+                attempt=attempt,
+                approval_id=approval_id,
+                cost_usd=0.0,
+                flags=result.flags,
+                evidence=result.data if status == "ok" else None,
+            )
+            return result
+
+        def block(reason: str) -> ToolResult:
+            record("policy_blocked", status="blocked", reason=reason)
+            return finish("blocked", reason)
+
+        try:
+            try:
+                engaged = self._killswitch.is_engaged()
+            except Exception:  # noqa: BLE001 - A failed guard must stop execution.
+                return finish("failed", "killswitch_error")
+            if engaged:
+                record("killed", status="killed", reason="killswitch_engaged")
+                return finish("killed", "killswitch_engaged")
+
+            try:
+                checked = PolicyResult.model_validate(self._evaluate(call, ctx))
+                decision = checked.decision.value
+                rule_id = checked.rule_id
+            except Exception:  # noqa: BLE001 - Policy errors fail closed.
+                decision = Decision.BLOCK.value
+                rule_id = "R4.1"
+                return block("policy_error")
+
+            if checked.decision == Decision.BLOCK:
+                return block("policy_denied")
+            tool = self._tools.get(name)
+            if tool is None or tool.name != name:
+                return block("tool_not_registered")
+
+            try:
+                prepared = _prepare_call(name, call, ctx)
+            except (KeyError, ValueError):
+                return block("invalid_tool_args")
+
+            if checked.decision == Decision.REQUIRE_APPROVAL:
+                record("approval_requested", status="pending_approval")
+                try:
+                    approval_id = self._approvals.request(run_id, prepared, checked)
+                    if not isinstance(approval_id, str) or not approval_id:
+                        raise ValueError("Invalid approval ID")
+                except Exception:  # noqa: BLE001 - Queue errors cannot grant approval.
+                    approval_id = None
+                    return finish("failed", "approval_error")
+                return finish("pending_approval")
+
+            if rule_id == "R4.7" and name == "rollback":
+                record("policy_auto_approved")
+
+            trace_args = {
+                key: value for key, value in prepared.args.items() if key != "text"
+            }
+            for index in range(self._retries + 1):
+                try:
+                    self._budget.check()
+                    self._budget.charge("step", 1)
+                except Exception:  # noqa: BLE001 - A failed budget hook stops execution.
+                    record("budget_exceeded", status="failed", reason="budget_exceeded")
+                    return finish("failed", "budget_exceeded")
+                if ref is None:
+                    ref = uuid4().hex
+                attempt = index + 1
+                record(
+                    "tool_call",
+                    args=trace_args,
+                    attempt=attempt,
+                    result_ref=ref,
+                    cost_usd=0.0,
+                )
+                try:
+                    async with asyncio.timeout(tool.timeout_s):
+                        output = await tool.run(dict(prepared.args))
+                except TimeoutError:
+                    reason = "timeout"
+                except (OSError, TransportError):
+                    reason = "tool_error"
+                except Exception:  # noqa: BLE001 - Report tool failure without raw errors.
+                    return finish("failed", "tool_error")
+                else:
+                    break
+                if getattr(tool, "read_only", False) is not True:
+                    return finish(
+                        "failed",
+                        "outcome_unknown",
+                        data={"verify_state_before_retry": True},
+                    )
+                if index == self._retries:
+                    return finish("failed", reason)
+                record("tool_retry", attempt=attempt, result_ref=ref, reason=reason)
+                await asyncio.sleep(self._backoff_s * 2**index)
+
+            try:
+                if not isinstance(output, dict):
+                    raise TypeError("Expected a mapping from the tool")
+                validated = tool.output_model.model_validate(output).model_dump(
+                    mode="json"
+                )
+                if not isinstance(validated, dict):
+                    raise TypeError("Expected a mapping from the output model")
+            except Exception:  # noqa: BLE001 - Tool validators can raise arbitrary errors.
+                return finish("failed", "malformed_output")
+            try:
+                data, flags = _SANITIZED_OUTPUT.validate_python(
+                    self._sanitizer.wrap(name, validated), strict=True
+                )
+            except Exception:  # noqa: BLE001 - Discard output if the sanitizer fails.
+                return finish("failed", "sanitizer_error")
+            return finish("ok", data=data, flags=flags)
+        except asyncio.CancelledError:
+            with suppress(Exception):
+                finish("killed", "cancelled")
+            raise
