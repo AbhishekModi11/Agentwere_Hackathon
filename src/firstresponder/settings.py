@@ -1,5 +1,6 @@
 """Project settings for the First Responder skeleton (R11.2)."""
 
+from pathlib import Path
 from typing import Literal
 from urllib.parse import urlsplit
 
@@ -11,6 +12,8 @@ from pydantic_settings import (
     YamlConfigSettingsSource,
 )
 
+_LIMITS_FILE = Path(__file__).resolve().parents[2] / "config" / "limits.yaml"
+
 
 class Settings(BaseSettings):
     """Load local configuration with environment overrides (R11.2)."""
@@ -19,7 +22,7 @@ class Settings(BaseSettings):
         env_file=".env",
         env_file_encoding="utf-8",
         env_ignore_empty=True,
-        yaml_file="config/limits.yaml",
+        yaml_file=_LIMITS_FILE,
         yaml_file_encoding="utf-8",
     )
 

@@ -10,11 +10,14 @@ from httpx import TransportError
 from pydantic import BaseModel, JsonValue, TypeAdapter
 
 from firstresponder import policy
+from firstresponder.budget import Budget as RunBudget
+from firstresponder.budget import BudgetExceeded
 from firstresponder.policy import Decision, PolicyResult
 from firstresponder.sanitizer import Flag
 from firstresponder.sanitizer import Sanitizer as EvidenceSanitizer
 from firstresponder.schemas.tool_args import RunContext, ServiceArgs, ToolCall
 from firstresponder.schemas.tool_results import ToolResult, ToolStatus
+from firstresponder.settings import Settings
 from firstresponder.trace import TraceWriter
 
 _SANITIZED_OUTPUT = TypeAdapter(tuple[dict[str, JsonValue], list[Flag | str]])
@@ -61,14 +64,6 @@ class Approvals(Protocol):
     def request(
         self, run_id: str, call: ToolCall, policy_result: PolicyResult
     ) -> str: ...
-
-
-class _DefaultBudget:
-    def charge(self, kind: str, amount: float) -> None:
-        pass
-
-    def check(self) -> None:
-        pass
 
 
 class _DefaultKillSwitch:
@@ -124,19 +119,37 @@ class Gateway:
     ) -> None:
         if not 0 <= retries <= 2 or backoff_s < 0:
             raise ValueError("Expected 0–2 retries and nonnegative backoff")
+        if isinstance(budget, RunBudget) and not budget.run_id:
+            raise ValueError("A supplied run budget requires a run ID")
         self._trace = trace
         self._tools = dict(tools)
         self._evaluate = evaluate
         self._sanitizer = (
             sanitizer if sanitizer is not None else EvidenceSanitizer(trace.redact_text)
         )
-        self._budget = budget if budget is not None else _DefaultBudget()
+        self._budget = budget
+        self._fallback_budgets: dict[str, RunBudget] = {}
         self._killswitch = (
             killswitch if killswitch is not None else _DefaultKillSwitch()
         )
         self._approvals = approvals if approvals is not None else _DefaultApprovals()
         self._retries = retries
         self._backoff_s = backoff_s
+
+    def release_budget(self, run_id: str) -> None:
+        """Release a fallback budget once its run has finished (R6.3)."""
+        self._fallback_budgets.pop(run_id, None)
+
+    def _budget_for(self, run_id: str) -> Budget:
+        if self._budget is not None:
+            if isinstance(self._budget, RunBudget) and self._budget.run_id != run_id:
+                raise ValueError("The supplied budget is bound to a different run ID")
+            return self._budget
+        budget = self._fallback_budgets.get(run_id)
+        if budget is None:
+            budget = RunBudget(Settings(), trace=self._trace, run_id=run_id)
+            self._fallback_budgets[run_id] = budget
+        return budget
 
     async def call(self, ctx: RunContext, run_id: str, call: ToolCall) -> ToolResult:
         """Authorize, invoke and trace one proposed call (R4, R6, R9.1)."""
@@ -241,12 +254,24 @@ class Gateway:
             trace_args = {
                 key: value for key, value in prepared.args.items() if key != "text"
             }
+            read_only = getattr(tool, "read_only", False) is True
+
+            def finish_wall_breach() -> ToolResult:
+                if read_only:
+                    return finish("failed", "budget_exceeded")
+                return finish(
+                    "failed",
+                    "outcome_unknown",
+                    data={"verify_state_before_retry": True},
+                )
+
             for index in range(self._retries + 1):
                 try:
-                    self._budget.check()
-                    self._budget.charge("step", 1)
+                    budget = self._budget_for(run_id)
+                    budget.check()
+                    budget.charge("step", 1)
+                    concrete = budget if isinstance(budget, RunBudget) else None
                 except Exception:  # noqa: BLE001 - A failed budget hook stops execution.
-                    record("budget_exceeded", status="failed", reason="budget_exceeded")
                     return finish("failed", "budget_exceeded")
                 if ref is None:
                     ref = uuid4().hex
@@ -259,17 +284,35 @@ class Gateway:
                     cost_usd=0.0,
                 )
                 try:
-                    async with asyncio.timeout(tool.timeout_s):
-                        output = await tool.run(dict(prepared.args))
+                    remaining = concrete.remaining_wall_time() if concrete else None
+                except BudgetExceeded:
+                    return finish("failed", "budget_exceeded")
+                wall_timeout = asyncio.timeout(remaining)
+                retryable = True
+                reason = None
+                try:
+                    async with wall_timeout:
+                        async with asyncio.timeout(tool.timeout_s):
+                            output = await tool.run(dict(prepared.args))
                 except TimeoutError:
                     reason = "timeout"
                 except (OSError, TransportError):
                     reason = "tool_error"
                 except Exception:  # noqa: BLE001 - Report tool failure without raw errors.
-                    return finish("failed", "tool_error")
-                else:
+                    reason = "tool_error"
+                    retryable = False
+                if concrete is not None:
+                    try:
+                        if wall_timeout.expired():
+                            concrete.expire_wall_time()
+                        concrete.check()
+                    except BudgetExceeded:
+                        return finish_wall_breach()
+                if reason is None:
                     break
-                if getattr(tool, "read_only", False) is not True:
+                if not retryable:
+                    return finish("failed", reason)
+                if not read_only:
                     return finish(
                         "failed",
                         "outcome_unknown",
@@ -278,7 +321,17 @@ class Gateway:
                 if index == self._retries:
                     return finish("failed", reason)
                 record("tool_retry", attempt=attempt, result_ref=ref, reason=reason)
-                await asyncio.sleep(self._backoff_s * 2**index)
+                try:
+                    remaining = concrete.remaining_wall_time() if concrete else None
+                    async with asyncio.timeout(remaining):
+                        await asyncio.sleep(self._backoff_s * 2**index)
+                except BudgetExceeded:
+                    return finish("failed", "budget_exceeded")
+                except TimeoutError:
+                    if concrete is not None:
+                        with suppress(BudgetExceeded):
+                            concrete.expire_wall_time()
+                    return finish("failed", "budget_exceeded")
 
             try:
                 if not isinstance(output, dict):
@@ -329,6 +382,11 @@ class Gateway:
                     flags=[marker],
                     **finding.model_dump(),
                 )
+            if concrete is not None:
+                try:
+                    concrete.check()
+                except BudgetExceeded:
+                    return finish_wall_breach()
             return finish("ok", data=data, flags=flags, injection_flags=injection_flags)
         except asyncio.CancelledError:
             with suppress(Exception):

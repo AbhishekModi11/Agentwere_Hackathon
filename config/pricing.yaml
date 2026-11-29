@@ -1,0 +1,5 @@
+# Editable placeholder rates in USD per million tokens. Replace with the
+# selected model ID and verified rates before using this table in the demo.
+placeholder-model:
+  input_usd_per_million: 0.10
+  output_usd_per_million: 0.20

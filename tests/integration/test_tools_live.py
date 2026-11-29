@@ -12,6 +12,7 @@ import pytest
 from pydantic import JsonValue
 from test_sandbox import ROOT, compose, deploy_cli
 
+from firstresponder.budget import Budget
 from firstresponder.gateway import Gateway
 from firstresponder.schemas.tool_args import RunContext, ToolCall
 from firstresponder.settings import Settings
@@ -130,9 +131,13 @@ def test_tools_live(tmp_path: Path) -> None:
 
 
 async def check_tools(url: str, directory: Path) -> None:
+    trace = TraceWriter(directory / "traces")
+    # This harness samples three metrics at three traffic levels before reading deploys.
+    settings = Settings(_env_file=None, sandbox_base_url=url, max_steps=20)
     gateway = Gateway(
-        TraceWriter(directory / "traces"),
-        build_tools(Settings(_env_file=None, sandbox_base_url=url)),
+        trace,
+        build_tools(settings),
+        budget=Budget(settings, trace=trace, run_id="live"),
     )
     context = RunContext(
         service="demo-service",
