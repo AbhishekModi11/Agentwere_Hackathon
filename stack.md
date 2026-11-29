@@ -4,7 +4,7 @@
 
 | Question | Decision |
 |---|---|
-| LLM | Groq or Gemini, chosen after a benchmark (section 3) |
+| LLM | Groq (model chosen after a benchmark) |
 | Dashboard | Lightweight web dashboard, with a terminal fallback on the same event stream |
 | Approval | Automatic policy approval only for a narrowly scoped sandbox rollback; mandatory human approval for every other high-risk action |
 | Agent shape | Single orchestrator with specialized tools (no multi-agent) |
@@ -36,8 +36,8 @@
 | Task runner | `Makefile` (or `just`) | `make demo`, `make test`, `make trap`, `make kill` |
 
 ### LLM layer
-- A small `LLMClient` interface with two adapters: `groq` (`groq` SDK, OpenAI-compatible) and `gemini` (`google-genai`).
-- Provider and model chosen by env var (`LLM_PROVIDER`, `LLM_MODEL`).
+- A small `LLMClient` interface with a Groq adapter (`groq` SDK, OpenAI-compatible).
+- Set `LLM_PROVIDER=groq` and configure the selected model through `LLM_MODEL`.
 - Output is always validated with Pydantic; failures retry once and then escalate (R6.4).
 - Token usage times a price table in config gives the running cost for the dashboard and Budget Guard.
 
@@ -75,7 +75,7 @@
 
 ## 3. LLM selection benchmark (do this first, about 30 minutes)
 
-Script: `scripts/bench_llm.py`. Run 50 calls per provider against 5 fixture incidents.
+Script: `scripts/bench_llm.py`. Compare 2–3 Groq models. Run 50 calls per model across 5 fixture incidents.
 
 | Metric | Pick rule |
 |---|---|
@@ -85,7 +85,7 @@ Script: `scripts/bench_llm.py`. Run 50 calls per provider against 5 fixture inci
 | Rate limits | Free-tier limits may throttle a 3-minute demo; check requests per minute |
 | Cost per run | From token counts |
 
-Decision rule: the provider with the valid-rate at or above 98% and the lower p95 wins; keep the other as a fallback via env var. Replay fixtures are for tests only; the demo always uses live model calls, since hardcoded outputs are disqualifying.
+Decision rule: select the Groq model with the lowest p95 latency among models with a schema-valid rate of at least 98%. Replay fixtures are for tests only; the demo always uses live model calls, since hardcoded outputs are disqualifying.
 
 ## 4. Project structure
 
@@ -96,7 +96,7 @@ first-responder/
 ├── SAFETY.md                  guardrails, kill switch, monitoring, audit (scored)
 ├── requirements.md  design.md  tasks.md  stack.md
 ├── LICENSE                    MIT
-├── .env.example               LLM_PROVIDER, LLM_MODEL, GROQ_API_KEY, GEMINI_API_KEY, limits
+├── .env.example               LLM_PROVIDER, LLM_MODEL, GROQ_API_KEY, limits
 ├── .agentware.toml            track + one-line pitch
 ├── pyproject.toml  uv.lock  Makefile  docker-compose.yml  Dockerfile
 ├── config/
@@ -120,7 +120,6 @@ first-responder/
 │   ├── llm/
 │   │   ├── base.py            LLMClient protocol, usage accounting
 │   │   ├── groq_client.py
-│   │   ├── gemini_client.py
 │   │   └── prompts.py         system prompt, schemas, untrusted-data framing
 │   ├── schemas/               alert.py, proposals.py, tool_args.py, trace_events.py
 │   ├── tools/                 logs.py metrics.py deploys.py rollback.py channel.py
@@ -159,5 +158,5 @@ first-responder/
 
 ## 7. Impact on the task list
 
-- Add **T11a** before T11: run the LLM benchmark and pick the provider.
+- Add **T11a** before T11: benchmark Groq models and pick the model.
 - T16 now means the React dashboard plus the terminal `watch` fallback, built terminal-first so a fallback always exists.

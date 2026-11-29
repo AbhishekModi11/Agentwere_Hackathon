@@ -20,7 +20,7 @@ Execute one task at a time and tick it off. Hours are budgets from kickoff (Nov 
 
 ## Phase 3: The agent (hours 24-44)
 
-- [ ] **T11a. LLM benchmark.** Run `scripts/bench_llm.py` on Groq and Gemini (schema-valid rate, p50/p95 latency, rate limits); pick the provider, keep the other as fallback. See stack.md section 3.
+- [ ] **T11a. LLM benchmark.** Run `scripts/bench_llm.py` on 2–3 Groq models. Compare schema-valid rate, p50/p95 latency, and rate limits, then select the model. See stack.md section 3.
 - [ ] **T11. LLM client + schemas.** Structured proposal schema, parse-retry-escalate. [R6.4]
 - [ ] **T12. Orchestrator loop.** Observe, hypothesize, verify, decide with the state machine and escalation paths. Done when it finds the v2 cause on the happy path. [R2, R3.1]
 - [ ] **T13. Remediation + confirmation.** Gated `rollback`, post-action error-rate check, single retry rule. [R3.2, R3.3, R3.4]
