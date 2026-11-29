@@ -15,7 +15,7 @@ Execute one task at a time and tick it off. Hours are budgets from kickoff (Nov 
 - [x] **T6. Tool gateway.** Single call path: policy check, timeout, retry/backoff, malformed-data handling, tracing. [R6.1, R6.2]
   - Writes are never automatically retried.
   - Evidence is persisted in the trace and is untrusted data when read back.
-- [ ] **T7. Read tools.** `read_logs`, `read_metrics`, `list_deploys`, `get_deploy_diff` with size caps. [R2.1]
+- [x] **T7. Read tools.** `read_logs`, `read_metrics`, `list_deploys`, `get_deploy_diff` with size caps. [R2.1]
 - [ ] **T8. Sanitizer.** Untrusted-data wrapping plus injection-suspected flagging. Done when a hostile log line is flagged and not obeyed. [R5]
 - [ ] **T9. Budget guard.** Cost, step and wall-time limits that stop a run safely. [R6.3]
 - [ ] **T10. Kill switch.** CLI, API and flag file; cancels the task group and kills subprocesses in under 2 seconds. Done when a test kills a slow tool call mid-run. [R7]
@@ -25,6 +25,7 @@ Execute one task at a time and tick it off. Hours are budgets from kickoff (Nov 
 - [ ] **T11a. LLM benchmark.** Run `scripts/bench_llm.py` on 2–3 Groq models. Compare schema-valid rate, p50/p95 latency, and rate limits, then select the model. See stack.md section 3.
 - [ ] **T11. LLM client + schemas.** Structured proposal schema, parse-retry-escalate. [R6.4]
 - [ ] **T12. Orchestrator loop.** Observe, hypothesize, verify, decide with the state machine and escalation paths. Done when it finds the v2 cause on the happy path. [R2, R3.1]
+  - payload errors are missing evidence, not findings; the prompt must say window_minutes=1 is the only supported value
 - [ ] **T13. Remediation + confirmation.** Gated `rollback`, post-action error-rate check, single retry rule. [R3.2, R3.3, R3.4]
 - [ ] **T14. Approval queue.** CLI and dashboard approval for high-risk actions, with timeout abstain. [R4.3]
 - [ ] **T15. Reporter.** Postmortem markdown plus mock-channel summary on every end state. [R10]

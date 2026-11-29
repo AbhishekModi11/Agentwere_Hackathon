@@ -1,8 +1,9 @@
 """Project settings for the First Responder skeleton (R11.2)."""
 
 from typing import Literal
+from urllib.parse import urlsplit
 
-from pydantic import Field, SecretStr
+from pydantic import Field, SecretStr, field_validator
 from pydantic_settings import (
     BaseSettings,
     PydanticBaseSettingsSource,
@@ -28,6 +29,7 @@ class Settings(BaseSettings):
     gemini_api_key: SecretStr | None = None
 
     alert_webhook_token: SecretStr | None = None
+    sandbox_base_url: str = "http://127.0.0.1:8000"
     sandbox_services: frozenset[str] = frozenset({"demo-service"})
 
     max_cost_usd: float = Field(gt=0, allow_inf_nan=False)
@@ -35,6 +37,24 @@ class Settings(BaseSettings):
     max_wall_time_seconds: int = Field(gt=0)
     tool_timeout_seconds: float = Field(gt=0, allow_inf_nan=False)
     alert_error_rate_threshold: float = Field(gt=0, le=1)
+
+    @field_validator("sandbox_base_url")
+    @classmethod
+    def validate_sandbox_origin(cls, value: str) -> str:
+        """Accept the published loopback port or the Compose service (R4.4)."""
+        parsed = urlsplit(value)
+        if (
+            parsed.scheme != "http"
+            or parsed.hostname not in {"127.0.0.1", "demo-service"}
+            or parsed.username is not None
+            or parsed.password is not None
+            or parsed.path not in {"", "/"}
+            or parsed.query
+            or parsed.fragment
+            or not parsed.port
+        ):
+            raise ValueError("Expected a local sandbox HTTP origin with a port")
+        return f"http://{parsed.hostname}:{parsed.port}"
 
     @classmethod
     def settings_customise_sources(
