@@ -1,0 +1,5 @@
+[
+  {"logs":[{"timestamp":"2026-11-29T16:27:53.417666+05:30","version":"v2","event":"ConfigError","status":500,"order_id":0,"message":"EXPRESS_SURCHARGE_CENTS must be an integer"}],"truncated":false},
+  {"truncated":false,"deploys":[{"version":"v2","timestamp":"2026-11-27T18:35:00Z","author":"Sandbox Release Bot","commit_message":"Update express shipping surcharge"},{"version":"v1","timestamp":"2026-11-27T18:30:00Z","author":"Sandbox Release Bot","commit_message":"Configure express shipping surcharge"}]},
+  {"truncated":false,"version":"v2","diff":"- EXPRESS_SURCHARGE_CENTS=250\n+ EXPRESS_SURCHARGE_CENTS=2.50"}
+]

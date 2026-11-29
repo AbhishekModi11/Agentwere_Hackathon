@@ -14,6 +14,8 @@ from pydantic import (
     field_validator,
 )
 
+from firstresponder.sanitizer import Flag, wrap_for_prompt
+
 ToolStatus = Literal["ok", "blocked", "pending_approval", "failed", "killed"]
 
 
@@ -27,6 +29,14 @@ class ToolResult(BaseModel):
     evidence_id: str | None = None
     policy_rule_id: str | None = None
     flags: list[str] = Field(default_factory=list)
+    injection_flags: list[Flag] = Field(default_factory=list)
+
+    @property
+    def untrusted_prompt(self) -> str | None:
+        """Frame available evidence for model consumers (R5.1)."""
+        if self.data is None:
+            return None
+        return wrap_for_prompt(self.tool, self.data, self.injection_flags)
 
 
 class ToolErrorCode(StrEnum):

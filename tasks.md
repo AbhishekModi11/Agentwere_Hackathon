@@ -16,7 +16,7 @@ Execute one task at a time and tick it off. Hours are budgets from kickoff (Nov 
   - Writes are never automatically retried.
   - Evidence is persisted in the trace and is untrusted data when read back.
 - [x] **T7. Read tools.** `read_logs`, `read_metrics`, `list_deploys`, `get_deploy_diff` with size caps. [R2.1]
-- [ ] **T8. Sanitizer.** Untrusted-data wrapping plus injection-suspected flagging. Done when a hostile log line is flagged and not obeyed. [R5]
+- [x] **T8. Sanitizer.** Untrusted-data wrapping plus injection-suspected flagging. Done when a hostile log line is flagged and not obeyed. [R5]
 - [ ] **T9. Budget guard.** Cost, step and wall-time limits that stop a run safely. [R6.3]
 - [ ] **T10. Kill switch.** CLI, API and flag file; cancels the task group and kills subprocesses in under 2 seconds. Done when a test kills a slow tool call mid-run. [R7]
 

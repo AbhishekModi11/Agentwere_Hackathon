@@ -11,11 +11,13 @@ from pydantic import BaseModel, JsonValue, TypeAdapter
 
 from firstresponder import policy
 from firstresponder.policy import Decision, PolicyResult
+from firstresponder.sanitizer import Flag
+from firstresponder.sanitizer import Sanitizer as EvidenceSanitizer
 from firstresponder.schemas.tool_args import RunContext, ServiceArgs, ToolCall
 from firstresponder.schemas.tool_results import ToolResult, ToolStatus
 from firstresponder.trace import TraceWriter
 
-_SANITIZED_OUTPUT = TypeAdapter(tuple[dict[str, JsonValue], list[str]])
+_SANITIZED_OUTPUT = TypeAdapter(tuple[dict[str, JsonValue], list[Flag | str]])
 
 
 class Tool(Protocol):
@@ -34,7 +36,9 @@ class Sanitizer(Protocol):
 
     def wrap(
         self, tool: str, data: dict[str, JsonValue]
-    ) -> tuple[dict[str, JsonValue], list[str]]: ...
+    ) -> (
+        tuple[dict[str, JsonValue], list[Flag]] | tuple[dict[str, JsonValue], list[str]]
+    ): ...
 
 
 class Budget(Protocol):
@@ -57,13 +61,6 @@ class Approvals(Protocol):
     def request(
         self, run_id: str, call: ToolCall, policy_result: PolicyResult
     ) -> str: ...
-
-
-class _DefaultSanitizer:
-    def wrap(
-        self, tool: str, data: dict[str, JsonValue]
-    ) -> tuple[dict[str, JsonValue], list[str]]:
-        return data, []
 
 
 class _DefaultBudget:
@@ -130,7 +127,9 @@ class Gateway:
         self._trace = trace
         self._tools = dict(tools)
         self._evaluate = evaluate
-        self._sanitizer = sanitizer if sanitizer is not None else _DefaultSanitizer()
+        self._sanitizer = (
+            sanitizer if sanitizer is not None else EvidenceSanitizer(trace.redact_text)
+        )
         self._budget = budget if budget is not None else _DefaultBudget()
         self._killswitch = (
             killswitch if killswitch is not None else _DefaultKillSwitch()
@@ -152,12 +151,12 @@ class Gateway:
         attempt = None
 
         def record(event_type: str, **fields: object) -> None:
+            fields.setdefault("rule_id", rule_id)
             self._trace.write(
                 run_id,
                 event_type,
                 tool=name,
                 policy=decision,
-                rule_id=rule_id,
                 **fields,
             )
 
@@ -167,6 +166,7 @@ class Gateway:
             *,
             data: dict[str, JsonValue] | None = None,
             flags: list[str] | None = None,
+            injection_flags: list[Flag] | None = None,
         ) -> ToolResult:
             result = ToolResult(
                 status=status,
@@ -176,6 +176,7 @@ class Gateway:
                 evidence_id=ref if status == "ok" else None,
                 policy_rule_id=rule_id,
                 flags=flags or [],
+                injection_flags=injection_flags or [],
             )
             record(
                 "tool_result",
@@ -290,12 +291,45 @@ class Gateway:
             except Exception:  # noqa: BLE001 - Tool validators can raise arbitrary errors.
                 return finish("failed", "malformed_output")
             try:
-                data, flags = _SANITIZED_OUTPUT.validate_python(
+                data, findings = _SANITIZED_OUTPUT.validate_python(
                     self._sanitizer.wrap(name, validated), strict=True
                 )
-            except Exception:  # noqa: BLE001 - Discard output if the sanitizer fails.
-                return finish("failed", "sanitizer_error")
-            return finish("ok", data=data, flags=flags)
+            # Detector failure leaves the validated evidence untrusted.
+            except Exception:  # noqa: BLE001
+                data = validated
+                findings = [
+                    Flag(
+                        kind="sanitizer_error",
+                        field_path="",
+                        excerpt="Sanitizer failed",
+                    )
+                ]
+            flags: list[str] = []
+            injection_flags: list[Flag] = []
+            for finding in findings:
+                if isinstance(finding, str):
+                    marker = finding
+                    if marker != "injection_suspected":
+                        flags.append(marker)
+                        continue
+                    finding = Flag(kind=marker, field_path="", excerpt="")
+                else:
+                    marker = (
+                        finding.kind
+                        if finding.kind
+                        in {"sanitizer_error", "scan_truncated", "findings_truncated"}
+                        else "injection_suspected"
+                    )
+                injection_flags.append(finding)
+                if marker not in flags:
+                    flags.append(marker)
+                record(
+                    "injection_suspected",
+                    result_ref=ref,
+                    flags=[marker],
+                    **finding.model_dump(),
+                )
+            return finish("ok", data=data, flags=flags, injection_flags=injection_flags)
         except asyncio.CancelledError:
             with suppress(Exception):
                 finish("killed", "cancelled")

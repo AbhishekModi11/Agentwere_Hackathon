@@ -80,6 +80,9 @@ class TraceWriter:
     def write(self, run_id: str, type: str, **fields: Any) -> TraceEvent:
         """Append, sync and publish a single redacted event (R9.1, R9.3)."""
         safe_run_id = self._redact_text(run_id)
+        safe_fields = {name: self._redact(value) for name, value in fields.items()}
+        if isinstance(excerpt := safe_fields.get("excerpt"), str):
+            safe_fields["excerpt"] = excerpt[:80]
         with self._lock:
             seq = self._sequences.get(safe_run_id, 0) + 1
             event = TraceEvent(
@@ -87,7 +90,7 @@ class TraceWriter:
                 run_id=safe_run_id,
                 seq=seq,
                 type=self._redact_text(type),
-                **{name: self._redact(value) for name, value in fields.items()},
+                **safe_fields,
             )
             event, line = _bound_evidence(event, _encode_event(event))
             self._path.parent.mkdir(parents=True, exist_ok=True)
@@ -144,6 +147,10 @@ class TraceWriter:
     def _redact_text(self, value: str) -> str:
         """Mask known secrets and key-shaped substrings (R9.3)."""
         return self._secret_pattern.sub(_REDACTED, value)
+
+    def redact_text(self, value: str) -> str:
+        """Redact diagnostics before callers clip or escape them (R9.3)."""
+        return self._redact_text(value)
 
     def _redact(self, value: JsonValue) -> JsonValue:
         """Mask secrets in nested JSON keys and values (R9.3)."""
