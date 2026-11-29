@@ -28,5 +28,15 @@ services:
     volumes:
       - data:/data
 
+  alerter:
+    profiles: ["full"]
+    build: ./sandbox/alerter
+    depends_on:
+      demo-service:
+        condition: service_healthy
+    environment:
+      INTAKE_URL: "http://agent:8080/alert"
+      ALERT_WEBHOOK_TOKEN: "${ALERT_WEBHOOK_TOKEN:-}"
+
 volumes:
   data:

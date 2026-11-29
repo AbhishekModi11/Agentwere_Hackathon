@@ -27,6 +27,9 @@ class Settings(BaseSettings):
     groq_api_key: SecretStr | None = None
     gemini_api_key: SecretStr | None = None
 
+    alert_webhook_token: SecretStr | None = None
+    sandbox_services: frozenset[str] = frozenset({"demo-service"})
+
     max_cost_usd: float = Field(gt=0, allow_inf_nan=False)
     max_steps: int = Field(gt=0)
     max_wall_time_seconds: int = Field(gt=0)

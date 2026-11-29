@@ -6,7 +6,7 @@ Execute one task at a time and tick it off. Hours are budgets from kickoff (Nov 
 
 - [x] **T1. Repo skeleton.** Folders, LICENSE (MIT), .env.example, .agentware.toml, empty README, AGENT.md, SAFETY.md. Done when `git log` shows first commit after kickoff. [R11.2, R11.5]
 - [x] **T2. Sandbox.** docker-compose with demo-service (v1 healthy, v2 buggy), loadgen, logs, metrics, deploy-cli. Done when `docker compose up` shows error rate rising after deploying v2. [R11.1]
-- [ ] **T3. Alerter + intake.** Webhook endpoint with schema validation, dedupe, run creation. Done when a bad payload is rejected and a good one starts a run. [R1]
+- [x] **T3. Alerter + intake.** Webhook endpoint with schema validation, dedupe, run creation. Done when a bad payload is rejected and a good one starts a run. [R1]
 - [ ] **T4. Trace writer.** Append-only JSONL with secret redaction and schema above. Done when every later task emits events through it. [R9]
 
 ## Phase 2: Safe core (hours 10-24)
@@ -26,6 +26,8 @@ Execute one task at a time and tick it off. Hours are budgets from kickoff (Nov 
 - [ ] **T13. Remediation + confirmation.** Gated `rollback`, post-action error-rate check, single retry rule. [R3.2, R3.3, R3.4]
 - [ ] **T14. Approval queue.** CLI and dashboard approval for high-risk actions, with timeout abstain. [R4.3]
 - [ ] **T15. Reporter.** Postmortem markdown plus mock-channel summary on every end state. [R10]
+
+- [ ] **T15b. Containerize the agent app.** Add it to `docker-compose.yml` (service `agent`, port `127.0.0.1:8080:8080`) so `docker compose up` runs the sandbox, alerter, and agent together. [R11.1]
 
 ## Phase 4: Visibility and proof (hours 44-58)
 
