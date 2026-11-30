@@ -347,6 +347,7 @@ def test_tool_retry_flags() -> None:
         "read_metrics": True,
         "list_deploys": True,
         "get_deploy_diff": True,
+        "get_current_version": True,
         "post_channel": False,
     }
 

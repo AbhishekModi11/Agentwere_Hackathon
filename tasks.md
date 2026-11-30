@@ -24,7 +24,7 @@ Execute one task at a time and tick it off. Hours are budgets from kickoff (Nov 
 ## Phase 3: The agent (hours 24-44)
 
 - [ ] **T11a. LLM benchmark.** Run `scripts/bench_llm.py` on 2–3 Groq models. Compare schema-valid rate, p50/p95 latency, and rate limits, then select the model. See stack.md section 3.
-- [ ] **T11. LLM client + schemas.** Structured proposal schema, parse-retry-escalate. [R6.4]
+- [x] **T11. LLM client + schemas.** Structured proposal schema, parse-retry-escalate. [R6.4]
   - After each LLM call, record actual input tokens, output tokens, and cost together using `charge_llm_usage`. Treat missing model pricing as a budget-safe failure.
 - [ ] **T12. Orchestrator loop.** Observe, hypothesize, verify, decide with the state machine and escalation paths. Done when it finds the v2 cause on the happy path. [R2, R3.1]
   - Create a Budget with the run ID and trace writer at incident start and share it with the gateway and LLM client for that run. Escalate on exhaustion and release any gateway fallback budget with `release_budget(run_id)` after all run tasks finish.

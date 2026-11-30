@@ -9,10 +9,15 @@ from pathlib import Path
 
 from fastapi import Depends, FastAPI, HTTPException, Request
 
+from firstresponder.budget import Budget
+from firstresponder.gateway import Gateway
 from firstresponder.intake import Intake, Run, RunRegistry
 from firstresponder.killswitch import KillSwitch
+from firstresponder.llm.groq_client import GroqClient
+from firstresponder.orchestrator import Orchestrator
 from firstresponder.schemas.alert import Alert
 from firstresponder.settings import Settings
+from firstresponder.tools import build_tools
 from firstresponder.trace import TraceWriter
 
 
@@ -21,9 +26,15 @@ def create_app(
     registry: RunRegistry,
     on_incident: Callable[[Run, Alert], Awaitable[None]],
     settings: Settings,
+    *,
+    killswitch: KillSwitch | None = None,
 ) -> FastAPI:
     """Wire the intake routes and manage callback tasks (R1)."""
-    killswitch = KillSwitch(trace, settings.kill_flag_path)
+    killswitch = (
+        killswitch
+        if killswitch is not None
+        else KillSwitch(trace, settings.kill_flag_path)
+    )
     intake = Intake(trace, registry, on_incident, settings, killswitch)
     control_secret = settings.control_token
     control_token = (
@@ -90,7 +101,7 @@ async def _intake_only(run: Run, alert: Alert) -> None:
     """Complete the standalone intake run before orchestration is available (R1)."""
 
 
-def create_local_app() -> FastAPI:
+def _local_trace(settings: Settings) -> TraceWriter:
     """Build the standalone API used to verify the local webhook (R1)."""
     settings = Settings()
     if settings.alert_webhook_token is None:
@@ -99,5 +110,33 @@ def create_local_app() -> FastAPI:
     secrets = [settings.alert_webhook_token.get_secret_value()]
     if settings.control_token:
         secrets.append(settings.control_token.get_secret_value())
-    trace = TraceWriter(path, secrets=secrets)
+    if settings.groq_api_key:
+        secrets.append(settings.groq_api_key.get_secret_value())
+    return TraceWriter(path, secrets=secrets)
+
+
+def create_local_app() -> FastAPI:
+    """Build the standalone API used to verify the local webhook (R1)."""
+    settings = Settings()
+    trace = _local_trace(settings)
     return create_app(trace, RunRegistry(), _intake_only, settings)
+
+
+def create_agent_app() -> FastAPI:
+    """Wire host intake to the gateway-backed incident runner (R1, R2, R3)."""
+    settings = Settings()
+    trace = _local_trace(settings)
+    killswitch = KillSwitch(trace, settings.kill_flag_path)
+    tools = build_tools(settings, killswitch=killswitch)
+
+    def gateway_for(budget: Budget) -> Gateway:
+        return Gateway(trace, tools, budget=budget, killswitch=killswitch)
+
+    agent = Orchestrator(
+        settings,
+        trace,
+        killswitch,
+        GroqClient(settings, trace),
+        gateway_for,
+    )
+    return create_app(trace, RunRegistry(), agent, settings, killswitch=killswitch)

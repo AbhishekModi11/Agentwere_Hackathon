@@ -41,6 +41,7 @@ _TOOLS: dict[str, tuple[type[StrictModel], Risk]] = {
     "read_logs": (ReadLogsArgs, "read"),
     "read_metrics": (ReadMetricsArgs, "read"),
     "list_deploys": (ListDeploysArgs, "read"),
+    "get_current_version": (ServiceArgs, "read"),
     "get_deploy_diff": (GetDeployDiffArgs, "read"),
     "post_channel": (PostChannelArgs, "low"),
     "rollback": (RollbackArgs, "high"),
@@ -95,7 +96,9 @@ def evaluate(call: ToolCall, ctx: RunContext) -> PolicyResult:
         for service in ctx.sandbox_allowlist:
             _identifier(service)
 
-        if isinstance(args, ServiceArgs) and args.service != current_service:
+        if (isinstance(args, ServiceArgs) and args.service != current_service) or (
+            tool == "get_current_version" and call.args["service"] != ctx.service
+        ):
             return PolicyResult(
                 decision=Decision.BLOCK,
                 reason="Target differs from run service",

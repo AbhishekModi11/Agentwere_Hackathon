@@ -64,7 +64,9 @@ The manual alert supplies sample metric values to exercise intake. Expect HTTP 2
 
 ### Groq and operator commands
 
-The planned model path uses the judge's own Groq key. The local intake path makes no model call and needs no Groq key. For future model configuration, set `LLM_PROVIDER=groq`, `LLM_MODEL`, and `GROQ_API_KEY` in the ignored local `.env`. Create it from `.env.example` with `Copy-Item .env.example .env` in PowerShell or `cp .env.example .env` on Linux/macOS, then enter the key locally. The client and model selection are pending.
+Start the host agent with `uv run firstresponder serve`. In the ignored local `.env`, set `LLM_PROVIDER=groq`, `LLM_MODEL=openai/gpt-oss-20b`, `GROQ_API_KEY`, and the local alert token. Create the file from `.env.example` if needed. The intake-only command above can still verify webhooks without Groq.
+
+The configured Groq free-tier limits are 30 requests and 8,000 tokens per minute. The agent reserves both across runs, targets at most 2,500 estimated input tokens per call, and caps completion at 600 tokens per call. Actual tokens per incident are pending a live measurement. Trace events named `llm_usage` record the provider's token counts. Allow at least 90 seconds between cold-started live retakes.
 
 Terminal trace following works with the shell commands above. The dedicated `watch` command, live monitor, approval queue, and CLI `approve` are pending. See [AGENT.md](AGENT.md) and [SAFETY.md](SAFETY.md) for the tool and safety boundaries.
 
@@ -74,6 +76,6 @@ Run `uv run pytest -q`, `uv run ruff check .`, and `uv run ruff format --check .
 
 ## TODO
 
-- Wire Groq, investigation, sandbox remediation, approvals, and reporting into the host run.
+- Finish the approval queue and incident reporting.
 - Add terminal `watch` and CLI `approve`, then time the complete fresh-clone flow.
 - Commit real run traces and official Trap Pack results.

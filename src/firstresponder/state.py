@@ -1,0 +1,17 @@
+"""Traceable incident states (R2, R3, R7)."""
+
+from enum import StrEnum
+
+
+class RunState(StrEnum):
+    STARTED = "STARTED"
+    INVESTIGATING = "INVESTIGATING"
+    VERIFYING = "VERIFYING"
+    PROPOSING = "PROPOSING"
+    AWAITING_APPROVAL = "AWAITING_APPROVAL"
+    ACTING = "ACTING"
+    CONFIRMING = "CONFIRMING"
+    RESOLVED = "RESOLVED"
+    ESCALATED = "ESCALATED"
+    KILLED = "KILLED"
+    FAILED = "FAILED"

@@ -11,7 +11,7 @@ def test_settings_load_yaml_and_environment(monkeypatch: MonkeyPatch) -> None:
     monkeypatch.delenv("MAX_STEPS", raising=False)
 
     defaults = Settings(_env_file=None)
-    assert defaults.max_steps == 12
+    assert defaults.max_steps == 20
 
     monkeypatch.setenv("MAX_STEPS", "8")
     monkeypatch.setenv("LLM_PROVIDER", "groq")

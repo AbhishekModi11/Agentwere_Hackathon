@@ -1,5 +1,6 @@
 max_cost_usd: 0.25
-max_steps: 12
+# Allow bounded verification and recovery polling within the run deadline.
+max_steps: 20
 max_wall_time_seconds: 120
 tool_timeout_seconds: 5
 alert_error_rate_threshold: 0.10

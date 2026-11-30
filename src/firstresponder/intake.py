@@ -162,9 +162,17 @@ class Intake:
 
     async def _dispatch(self, run: Run, alert: Alert) -> None:
         """Audit callback failure and release the run on completion (R1.2)."""
+        entered = False
         try:
             async with self.killswitch.guard(run.run_id, lambda: "STARTED"):
+                entered = True
                 await self.on_incident(run, alert)
+        except asyncio.CancelledError:
+            if not entered and self.killswitch.was_killed(run.run_id):
+                self.trace.write(
+                    run.run_id, "run_ended", state="KILLED", reason="killswitch_engaged"
+                )
+            raise
         # Callback failures are audited without logging exception text.
         except Exception:  # noqa: BLE001
             await asyncio.to_thread(

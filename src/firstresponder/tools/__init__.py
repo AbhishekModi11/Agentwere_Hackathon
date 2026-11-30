@@ -6,6 +6,7 @@ import httpx
 from pydantic import BaseModel, ValidationError
 
 from firstresponder.gateway import Tool
+from firstresponder.killswitch import KillSwitch
 from firstresponder.schemas.tool_results import ToolError, ToolErrorCode
 from firstresponder.settings import Settings
 
@@ -94,10 +95,12 @@ def build_tools(
     settings: Settings,
     *,
     transport: httpx.AsyncBaseTransport | None = None,
+    killswitch: KillSwitch | None = None,
 ) -> dict[str, Tool]:
     """Register sandbox operations for gateway dispatch (R4.1)."""
     from firstresponder.tools.channel import PostChannel
     from firstresponder.tools.deploys import GetDeployDiff, ListDeploys
+    from firstresponder.tools.health import GetCurrentVersion
     from firstresponder.tools.logs import ReadLogs
     from firstresponder.tools.metrics import ReadMetrics
 
@@ -106,6 +109,12 @@ def build_tools(
         ReadMetrics(settings, transport),
         ListDeploys(settings, transport),
         GetDeployDiff(settings, transport),
+        GetCurrentVersion(settings, transport),
         PostChannel(settings.tool_timeout_seconds),
     )
-    return {tool.name: tool for tool in tools}
+    registered = {tool.name: tool for tool in tools}
+    if killswitch is not None:
+        from firstresponder.tools.rollback import Rollback
+
+        registered["rollback"] = Rollback(settings.tool_timeout_seconds, killswitch)
+    return registered

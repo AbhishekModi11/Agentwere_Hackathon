@@ -76,3 +76,16 @@ def kill_reset() -> None:
         typer.echo(f"API refused reset (HTTP {response.status_code}).", err=True)
         raise typer.Exit(1)
     typer.echo("Kill switch reset.")
+
+
+@app.command()
+def serve() -> None:
+    """Start the local incident agent and control API (R1, R2, R7)."""
+    import uvicorn
+
+    uvicorn.run(
+        "firstresponder.main:create_agent_app",
+        factory=True,
+        host="127.0.0.1",
+        port=8080,
+    )
