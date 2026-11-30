@@ -208,7 +208,7 @@ class Gateway:
             record("policy_blocked", status="blocked", reason=reason)
             return finish("blocked", reason)
 
-        try:
+        def check_kill() -> ToolResult | None:
             try:
                 engaged = self._killswitch.is_engaged()
             except Exception:  # noqa: BLE001 - A failed guard must stop execution.
@@ -216,6 +216,11 @@ class Gateway:
             if engaged:
                 record("killed", status="killed", reason="killswitch_engaged")
                 return finish("killed", "killswitch_engaged")
+            return None
+
+        try:
+            if (stopped := check_kill()) is not None:
+                return stopped
 
             try:
                 checked = PolicyResult.model_validate(self._evaluate(call, ctx))
@@ -266,6 +271,8 @@ class Gateway:
                 )
 
             for index in range(self._retries + 1):
+                if (stopped := check_kill()) is not None:
+                    return stopped
                 try:
                     budget = self._budget_for(run_id)
                     budget.check()
@@ -324,7 +331,12 @@ class Gateway:
                 try:
                     remaining = concrete.remaining_wall_time() if concrete else None
                     async with asyncio.timeout(remaining):
-                        await asyncio.sleep(self._backoff_s * 2**index)
+                        loop = asyncio.get_running_loop()
+                        deadline = loop.time() + self._backoff_s * 2**index
+                        while (delay := deadline - loop.time()) > 0:
+                            await asyncio.sleep(min(delay, 0.1))
+                            if (stopped := check_kill()) is not None:
+                                return stopped
                 except BudgetExceeded:
                     return finish("failed", "budget_exceeded")
                 except TimeoutError:

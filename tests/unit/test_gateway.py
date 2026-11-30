@@ -7,6 +7,7 @@ import pytest
 from pydantic import BaseModel
 
 from firstresponder.gateway import Gateway
+from firstresponder.killswitch import KillSwitch as RunKillSwitch
 from firstresponder.schemas.tool_args import RunContext, ToolCall
 from firstresponder.trace import TraceWriter
 
@@ -94,6 +95,29 @@ def logs(**extra: object) -> ToolCall:
 
 def failing_policy(*_: object) -> None:
     raise RuntimeError("policy unavailable")
+
+
+def test_kill_during_retry_backoff(tmp_path: Path) -> None:
+    async def run_test() -> None:
+        trace = TraceWriter(tmp_path / "trace.jsonl")
+        killswitch = RunKillSwitch(trace, tmp_path / "kill.flag")
+        retrying = asyncio.Event()
+        trace.subscribe(
+            lambda event: retrying.set() if event.type == "tool_retry" else None
+        )
+        tool = Spy()
+        tool.failures = 1
+        gateway = Gateway(trace, {tool.name: tool}, killswitch=killswitch, backoff_s=10)
+        async with asyncio.TaskGroup() as tasks:
+            run = tasks.create_task(gateway.call(context(), "run", logs()))
+            async with asyncio.timeout(2):
+                await retrying.wait()
+                await killswitch.trigger("test")
+                result = await run
+        assert result.status == "killed"
+        assert len(tool.calls) == 1
+
+    asyncio.run(run_test())
 
 
 @pytest.mark.parametrize(
