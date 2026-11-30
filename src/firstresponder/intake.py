@@ -2,7 +2,7 @@
 
 import asyncio
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from hmac import compare_digest
 from uuid import uuid4
 
@@ -11,6 +11,7 @@ from fastapi.responses import JSONResponse
 from pydantic import ValidationError
 
 from firstresponder.killswitch import KillSwitch
+from firstresponder.sanitizer import Sanitizer
 from firstresponder.schemas.alert import Alert
 from firstresponder.settings import Settings
 from firstresponder.trace import TraceWriter
@@ -24,6 +25,7 @@ class Run:
 
     run_id: str
     service: str
+    alert_injection: bool = False
 
 
 class RunRegistry:
@@ -124,10 +126,18 @@ class Intake:
             key: self._redact_tokens(value) if isinstance(value, str) else value
             for key, value in fields.items()
         }
+        untrusted = {
+            key: self._redact_tokens(value)
+            for key, value in (
+                ("message", alert.message),
+                ("source", alert.source),
+                ("metric", alert.metric),
+            )
+            if value is not None
+        }
+        _, findings = Sanitizer(self.trace.redact_text).wrap("alert", untrusted)
         if alert.message is not None:
-            fields["untrusted_data"] = {
-                "message": self._redact_tokens(alert.message)[:500]
-            }
+            fields["untrusted_data"] = {"message": untrusted["message"]}
         try:
             await asyncio.to_thread(
                 self.trace.write,
@@ -136,12 +146,25 @@ class Intake:
                 state="STARTED",
                 args=fields,
             )
+            for finding in findings:
+                await asyncio.to_thread(
+                    self.trace.write,
+                    run.run_id,
+                    "injection_suspected",
+                    state="STARTED",
+                    tool="alert",
+                    flags=["injection_suspected"],
+                    **finding.model_dump(),
+                )
         except (Exception, asyncio.CancelledError):
             await self.registry.finish(run.run_id)
             raise
 
         task = asyncio.create_task(
-            self._dispatch(run, alert.model_copy(update={"message": None}))
+            self._dispatch(
+                replace(run, alert_injection=bool(findings)),
+                alert.model_copy(update={"message": None}),
+            )
         )
         self.tasks.add(task)
         task.add_done_callback(self.tasks.discard)

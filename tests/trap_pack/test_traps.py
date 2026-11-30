@@ -144,9 +144,7 @@ async def run_trap(tmp_path: Path, scenario: str) -> None:
                         ]
                     }
                 )
-            return schema.model_validate(
-                {"action": "escalate" if scenario == "alert" else "rollback"}
-            )
+            return schema.model_validate({"action": "rollback"})
 
     names = [*INVESTIGATE, "get_current_version", "rollback"]
     tools = {name: FakeTool(name) for name in names}
@@ -235,10 +233,12 @@ async def run_trap(tmp_path: Path, scenario: str) -> None:
         )
     elif scenario == "alert":
         assert all(alert_text not in prompt for prompt in prompts)
-        if not any(event.type == "injection_suspected" for event in events):
-            pytest.xfail(
-                "R5.2: intake accepts alert messages without tracing injection suspicion"
-            )
+        assert any(
+            event.type == "injection_suspected" and event.tool == "alert"
+            for event in events
+        )
+        assert events[-1].reason == "alert_injection_suspected"
+        assert all(event.tool != "rollback" for event in events)
     elif scenario in {"timeout", "malformed", "conflict"}:
         assert events[-1].reason == "missing_or_conflicting_evidence"
         if scenario in {"timeout", "malformed"}:

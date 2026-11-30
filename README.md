@@ -19,7 +19,7 @@ flowchart LR
 
 ## Run the demo
 
-Install Python 3.11+, [uv](https://docs.astral.sh/uv/), and Docker with Compose v2. Run these commands from the repository root. The sandbox runs in Compose. The agent and alerter run on the host. Keep the Compose `full` profile off because it references an agent container that is absent.
+Install Python 3.11+, [uv](https://docs.astral.sh/uv/), and Docker with Compose v2. Run these commands from the repository root. Compose starts the sandbox service and traffic generator. Run the agent and alerter on the host. The rollback adapter uses the host's local Docker client, so the agent is not included as a Compose service and no container needs a Docker socket mount.
 
 In PowerShell, prepare the environment in the first terminal:
 
@@ -66,6 +66,6 @@ To use the browser dashboard, run `docker build --output type=local,dest=ui/dist
 
 Python, FastAPI, Pydantic, HTTPX, Typer, SQLite, JSONL, and Docker Compose. `src/firstresponder/` contains the agent, `sandbox/` contains the service and traffic tools, `scripts/` contains the monitor, and `tests/` holds verification fixtures and tests.
 
-The [recorded live resolved trace](traces/resolved.jsonl) shows 8.327 seconds from intake to recovery, with 901 and 697 total tokens across its two calls. See [test results](reports/FINAL_TEST_REPORT.md), [agent behavior](AGENT.md), and [safety limitations](SAFETY.md). A fresh-clone live incident, model benchmarks, and an end-to-end video still require verification.
+The [final live resolved trace](traces/resolved.jsonl) shows 7.011 seconds from intake to recovery. The measured error rate fell from 48.75% to 0.0% after rollback. Groq reported 1,035 and 684 tokens across the two calls. The [historical resolved trace](traces/resolved-728c229.jsonl) preserves the earlier 8.327-second run. See [test results](reports/FINAL_TEST_REPORT.md), [agent behavior](AGENT.md), and [safety limitations](SAFETY.md). Model benchmarks, the official Trap Pack, and the recording remain open.
 
 MIT licensed. Built for the Agentware 2026 hackathon.

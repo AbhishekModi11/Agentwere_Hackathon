@@ -289,6 +289,8 @@ class Orchestrator:
             },
         )
         incident.move(RunState.PROPOSING)
+        if incident.run.alert_injection:
+            raise _Escalate("alert_injection_suspected")
         proposal = await self._ask(
             incident,
             DecisionProposal,
