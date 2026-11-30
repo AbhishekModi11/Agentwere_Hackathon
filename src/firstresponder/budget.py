@@ -10,7 +10,7 @@ from typing import Literal
 from firstresponder.settings import Settings
 from firstresponder.trace import TraceWriter
 
-LimitKind = Literal["cost_usd", "steps", "wall_time_s"]
+LimitKind = Literal["cost_usd", "llm_tokens", "steps", "wall_time_s"]
 
 
 class BudgetExceeded(Exception):
@@ -35,6 +35,7 @@ class Budget:
     ) -> None:
         self._limits: dict[LimitKind, float] = {
             "cost_usd": limits.max_cost_usd,
+            "llm_tokens": limits.max_llm_tokens,
             "steps": limits.max_steps,
             "wall_time_s": limits.max_wall_time_seconds,
         }
@@ -89,6 +90,8 @@ class Budget:
                 self.check()
                 self._raise_if_exceeded("steps", used)
             self._used[kind] = used
+            if kind in {"tokens_in", "tokens_out"}:
+                self._raise_if_exceeded("llm_tokens", self._llm_tokens())
             if kind == "cost_usd":
                 self._raise_if_exceeded("cost_usd", used)
             if kind != "steps":
@@ -128,8 +131,12 @@ class Budget:
         with self._lock:
             for kind, amount in charges.items():
                 self._used[kind] += Decimal(str(amount))
+            self._raise_if_exceeded("llm_tokens", self._llm_tokens())
             self._raise_if_exceeded("cost_usd", self._used["cost_usd"])
             self.check()
+
+    def _llm_tokens(self) -> Decimal:
+        return self._used["tokens_in"] + self._used["tokens_out"]
 
     def snapshot(self) -> dict[str, dict[str, float | None]]:
         """Return current usage and limits, including unbounded token counts (R8.1)."""
@@ -137,6 +144,10 @@ class Budget:
             snapshot = {
                 kind: {"used": float(used), "limit": self._limits.get(kind)}
                 for kind, used in self._used.items()
+            }
+            snapshot["llm_tokens"] = {
+                "used": float(self._llm_tokens()),
+                "limit": self._limits["llm_tokens"],
             }
             snapshot["wall_time_s"] = {
                 "used": self._elapsed(),

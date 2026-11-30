@@ -37,6 +37,11 @@ class Settings(BaseSettings):
     sandbox_base_url: str = "http://127.0.0.1:8000"
     sandbox_services: frozenset[str] = frozenset({"demo-service"})
 
+    auto_approve_rollback: bool = True
+    recovery_window_seconds: float = Field(default=15, gt=0, allow_inf_nan=False)
+    recovery_poll_seconds: float = Field(default=3, gt=0, allow_inf_nan=False)
+
+    max_llm_tokens: int = Field(default=16_000, gt=0)
     max_cost_usd: float = Field(gt=0, allow_inf_nan=False)
     max_steps: int = Field(gt=0)
     max_wall_time_seconds: int = Field(gt=0)

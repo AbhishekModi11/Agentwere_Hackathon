@@ -1,5 +1,4 @@
-# Editable placeholder rates in USD per million tokens. Replace with the
-# selected model ID and verified rates before using this table in the demo.
-placeholder-model:
-  input_usd_per_million: 0.10
-  output_usd_per_million: 0.20
+# USD per million tokens, verified November 30, 2026. Source: https://console.groq.com/docs/model/openai/gpt-oss-20b
+openai/gpt-oss-20b:
+  input_usd_per_million: 0.075
+  output_usd_per_million: 0.30

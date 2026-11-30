@@ -99,6 +99,7 @@ def test_concurrent_charges_and_snapshot() -> None:
         "wall_time_s": {"used": 0, "limit": 5},
         "tokens_in": {"used": 300, "limit": None},
         "tokens_out": {"used": 5, "limit": None},
+        "llm_tokens": {"used": 305, "limit": 16_000},
     }
 
 
@@ -253,3 +254,19 @@ def test_gateway_bounds_inflight_waits(tmp_path: Path, during_backoff: bool) -> 
 
     assert asyncio.run(run()) == "budget_exceeded"
     assert len(spy.calls) == 1
+
+
+def test_llm_token_budget_precedes_cost_and_accounts_for_response(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "trace.jsonl"
+    budget = Budget(
+        Settings(max_llm_tokens=10, max_cost_usd=0.1),
+        trace=TraceWriter(path),
+        run_id="run",
+    )
+    with pytest.raises(BudgetExceeded, match="llm_tokens"):
+        budget.charge_llm_usage(9, 2, 0.2)
+    assert budget.snapshot()["llm_tokens"] == {"used": 11, "limit": 10}
+    assert budget.snapshot()["cost_usd"]["used"] == 0.2
+    assert TraceWriter.read(path)[0].kind == "llm_tokens"
