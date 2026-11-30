@@ -32,6 +32,8 @@ class Settings(BaseSettings):
     gemini_api_key: SecretStr | None = None
 
     alert_webhook_token: SecretStr | None = None
+    control_token: SecretStr | None = None
+    kill_flag_path: Path = Path("out/KILL")
     sandbox_base_url: str = "http://127.0.0.1:8000"
     sandbox_services: frozenset[str] = frozenset({"demo-service"})
 

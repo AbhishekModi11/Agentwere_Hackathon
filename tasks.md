@@ -19,6 +19,7 @@ Execute one task at a time and tick it off. Hours are budgets from kickoff (Nov 
 - [x] **T8. Sanitizer.** Untrusted-data wrapping plus injection-suspected flagging. Done when a hostile log line is flagged and not obeyed. [R5]
 - [x] **T9. Budget guard.** Cost, step and wall-time limits that stop a run safely. [R6.3]
 - [ ] **T10. Kill switch.** CLI, API and flag file; cancels the task group and kills subprocesses in under 2 seconds. Done when a test kills a slow tool call mid-run. [R7]
+  - Windows timing and child/grandchild exit were verified. POSIX process-group termination and the Docker integration tests remain unverified on this host. T12 owns the orchestrator's final `killed` state transition through `was_killed(run_id)`.
 
 ## Phase 3: The agent (hours 24-44)
 

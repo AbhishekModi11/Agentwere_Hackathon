@@ -10,6 +10,7 @@ from fastapi import Request
 from fastapi.responses import JSONResponse
 from pydantic import ValidationError
 
+from firstresponder.killswitch import KillSwitch
 from firstresponder.schemas.alert import Alert
 from firstresponder.settings import Settings
 from firstresponder.trace import TraceWriter
@@ -60,11 +61,6 @@ class RunRegistry:
             return service in self._runs
 
 
-def accepting_runs() -> bool:
-    """Provide the future kill-switch admission hook (R7.2)."""
-    return True
-
-
 class Intake:
     """Validate, audit, and dispatch incoming alerts (R1)."""
 
@@ -74,13 +70,18 @@ class Intake:
         registry: RunRegistry,
         on_incident: Callable[[Run, Alert], Awaitable[None]],
         settings: Settings,
+        killswitch: KillSwitch,
     ) -> None:
         self.trace = trace
         self.registry = registry
         self.on_incident = on_incident
+        self.killswitch = killswitch
         self.services = settings.sandbox_services
         secret = settings.alert_webhook_token
         self.token = secret.get_secret_value() if secret is not None else ""
+        self.control_token = (
+            settings.control_token.get_secret_value() if settings.control_token else ""
+        )
         self.tasks: set[asyncio.Task[None]] = set()
 
     async def receive(self, request: Request) -> JSONResponse:
@@ -101,10 +102,14 @@ class Intake:
             return await self._reject(422, "invalid_alert")
         if alert.service not in self.services:
             return await self._reject(422, "unknown_service")
-        if not accepting_runs():
-            return await self._reject(503, "runs_paused")
+        if not self.killswitch.accepting_runs():
+            return await self._reject(503, "kill_switch_engaged")
 
         run, started = await self.registry.claim(alert.service)
+        if not self.killswitch.accepting_runs():
+            if started:
+                await self.registry.finish(run.run_id)
+            return await self._reject(503, "kill_switch_engaged")
         if not started:
             await asyncio.to_thread(
                 self.trace.write,
@@ -116,14 +121,12 @@ class Intake:
 
         fields = alert.model_dump(mode="json", exclude={"message"})
         fields = {
-            key: value.replace(self.token, "[REDACTED]")
-            if isinstance(value, str)
-            else value
+            key: self._redact_tokens(value) if isinstance(value, str) else value
             for key, value in fields.items()
         }
         if alert.message is not None:
             fields["untrusted_data"] = {
-                "message": alert.message.replace(self.token, "[REDACTED]")[:500]
+                "message": self._redact_tokens(alert.message)[:500]
             }
         try:
             await asyncio.to_thread(
@@ -151,10 +154,17 @@ class Intake:
         )
         return JSONResponse({"detail": reason}, status_code=status)
 
+    def _redact_tokens(self, value: str) -> str:
+        for token in sorted((self.token, self.control_token), key=len, reverse=True):
+            if token:
+                value = value.replace(token, "[REDACTED]")
+        return value
+
     async def _dispatch(self, run: Run, alert: Alert) -> None:
         """Audit callback failure and release the run on completion (R1.2)."""
         try:
-            await self.on_incident(run, alert)
+            async with self.killswitch.guard(run.run_id, lambda: "STARTED"):
+                await self.on_incident(run, alert)
         # Callback failures are audited without logging exception text.
         except Exception:  # noqa: BLE001
             await asyncio.to_thread(
