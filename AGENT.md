@@ -1,29 +1,19 @@
 # First Responder agent
 
-## Implemented components
+The agent handles authenticated error-rate incidents for the sandbox. Intake validates alerts and deduplicates active runs by service. The Groq adapter returns schema-validated hypotheses and a decision. The orchestrator links hypotheses to trace evidence and independently verifies that the deployed version, configuration error, and measured error rate agree before proposing a rollback.
 
-[main.py](src/firstresponder/main.py) exposes local FastAPI intake. [intake.py](src/firstresponder/intake.py) authenticates the webhook, validates the alert, rejects services outside the configured sandbox set, deduplicates active runs per service, and traces intake. The standalone callback ends after intake. The gateway and tools can be exercised in tests.
+The normal state sequence is STARTED, INVESTIGATING, VERIFYING, PROPOSING, ACTING, CONFIRMING, then RESOLVED or ESCALATED. High-risk calls may enter AWAITING_APPROVAL. Runs can end KILLED or FAILED. Incomplete evidence, unconfirmed recovery, provider failure, and a breached budget can lead to escalation.
 
-[Gateway](src/firstresponder/gateway.py) accepts a `ToolCall` and trusted `RunContext` from the caller. It evaluates [policy](src/firstresponder/policy.py) before dispatch, validates tool results, applies timeouts, and retries eligible read failures with backoff up to twice. It treats malformed results as missing evidence and records potentially ambiguous write failures without retrying. Validated evidence returned by tools is sanitized and persisted with a trace reference.
-
-| Tool | Arguments | Permission and availability |
+| Tool | Arguments | Access |
 | --- | --- | --- |
-| `read_logs` | `service`, `since_minutes`, `limit`, optional `level` | Sandbox read, up to 60 minutes and 500 entries |
-| `read_metrics` | `service`, `metric`, `window_minutes` | Sandbox read of error rate, p95 latency, or request rate. The sandbox adapter serves a 1-minute window |
-| `list_deploys` | `service`, `limit` | Sandbox read, up to 20 entries |
-| `get_deploy_diff` | `service`, `version` | Sandbox read |
-| `post_channel` | `target=mock-channel`, `text` | Local file append, up to 2,000 characters |
-| `rollback` | `service`, `to_version` | Policy rules and a separate sandbox operator CLI exist. Agent dispatch is pending |
-| `restart` | `service` | Classified as requiring approval. No sandbox adapter |
+| read_logs | service, since_minutes, limit, optional level | Bounded sandbox read |
+| read_metrics | service, metric, window_minutes | Sandbox read, one-minute window |
+| list_deploys | service, limit | Bounded sandbox read |
+| get_deploy_diff | service, version | Sandbox read |
+| get_current_version | service | Sandbox read |
+| rollback | service, to_version | Policy-gated sandbox write |
+| post_channel | target, text | Local mock channel, 2,000-character cap |
 
-[Tool schemas](src/firstresponder/schemas/tool_args.py) forbid extra fields. The [tool registry](src/firstresponder/tools/__init__.py) ships the read tools and local channel adapter. Policy blocks unknown tools and destructive action patterns. For automatic rollback approval, policy requires the same allowlisted run service, the exact previous version, a verified hypothesis, no open injection flags, and enabled auto-approval. The gateway can check approval through an injected interface and defaults to no approval. The persistent human queue and command are pending.
+The gateway validates each action and applies policy. Automatic rollback requires an allowlisted service, its exact previous version, a verified hypothesis, enabled auto-approval, and no open injection flags. Human approval uses a single-use SQLite record bound to the original validated action. The gateway rechecks policy and arguments on resume. The model has no approval authority. Restart has no registered adapter.
 
-## Planned run
-
-A Groq-backed orchestrator will observe, rank hypotheses with trace references, verify with read-only evidence, and propose one sandbox action or escalate. Gated remediation, recovery confirmation, escalation after unsuccessful recovery, and reporting are pending. Model proposals are intended to go through the gateway with policy and approval state supplied by application code.
-
-## TODO
-
-- Implement the structured model client and orchestrator.
-- Wire rollback, CLI approval, recovery confirmation, and terminal monitoring.
-- Connect final outcomes to postmortems and the mock channel.
+Set `LLM_PROVIDER=groq`, `LLM_MODEL`, and `GROQ_API_KEY` through the environment. The agent bounds steps, cost, tokens, wall time, and outbound call time. Eligible read failures can retry up to twice. Writes with ambiguous outcomes are checked without automatic replay. The terminal event drives a trace-derived postmortem and, when permitted, a local mock summary.

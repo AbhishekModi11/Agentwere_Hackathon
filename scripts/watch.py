@@ -10,6 +10,7 @@ Usage:
   python scripts/watch.py --trace traces/run.jsonl --once   # print one frame and exit
 Type `kill` then `y` + Enter in the watch window to trigger the kill switch.
 """
+
 from __future__ import annotations
 
 import argparse
@@ -73,6 +74,7 @@ class Model:
         self.flags: list[str] = []
         self.pending: dict[str, str] = {}
         self.ended = None
+        self.ended_at = None
 
     def add(self, ev: dict) -> None:
         rid = ev.get("run_id")
@@ -92,12 +94,18 @@ class Model:
             self.cost += float(cost)
         etype = ev.get("type")
         if etype == "injection_suspected":
-            self.flags.append(clean(ev.get("reason") or ev.get("rule_id") or "flag", 40))
-        is_pending = etype == "approval_requested" or ev.get("status") == "pending_approval"
+            self.flags.append(
+                clean(ev.get("reason") or ev.get("rule_id") or "flag", 40)
+            )
+        is_pending = (
+            etype == "approval_requested" or ev.get("status") == "pending_approval"
+        )
         # One approval can produce several events (a request without an id, then a pending
         # tool_result carrying the id). Count it once: only events that carry an id key it,
         # and an id-less request is ignored because its pending result follows.
-        key_src = ev.get("approval_id") or (ev.get("evidence_id") if etype != "approval_requested" else None)
+        key_src = ev.get("approval_id") or (
+            ev.get("evidence_id") if etype != "approval_requested" else None
+        )
         if is_pending and key_src:
             self.pending[clean(key_src, 40)] = clean(ev.get("tool", "?"), 30)
         if etype in ("approval_granted", "approval_denied", "approval_expired"):
@@ -108,23 +116,29 @@ class Model:
             self.state = "KILLED"
         if etype == "run_ended":
             self.ended = clean(ev.get("status") or ev.get("state") or "ended", 20)
+            self.ended_at = ev.get("ts")
             self.state = self.ended.upper()
 
 
-def elapsed(started: str | None) -> str:
+def elapsed(started: str | None, ended: str | None = None) -> str:
     if not started:
         return "-"
     try:
-        t0 = datetime.fromisoformat(str(started).replace("Z", "+00:00"))
-        return f"{max(0, int((datetime.now(t0.tzinfo) - t0).total_seconds()))}s"
-    except ValueError:
+        t0 = datetime.fromisoformat(str(started))
+        t1 = datetime.fromisoformat(str(ended)) if ended else datetime.now(t0.tzinfo)
+        return f"{max(0, int((t1 - t0).total_seconds()))}s"
+    except (TypeError, ValueError):
         return "-"
 
 
 def event_line(ev: dict) -> str:
     ts = clean(ev.get("ts", ""), 32)
     ts = ts[11:19] if len(ts) >= 19 else ts
-    parts = [f"{ts:8}", f"#{clean(ev.get('seq', '?'), 4):<4}", f"{clean(ev.get('type', '?'), 22):<22}"]
+    parts = [
+        f"{ts:8}",
+        f"#{clean(ev.get('seq', '?'), 4):<4}",
+        f"{clean(ev.get('type', '?'), 22):<22}",
+    ]
     for key in ("tool", "policy", "status", "reason", "rule_id"):
         if ev.get(key):
             parts.append(f"{key}={clean(ev[key], 28)}")
@@ -138,9 +152,15 @@ def render(model: Model, kill_text: str, footer: str) -> str:
     if model.run_id is None:
         out.append("State: WAITING FOR ALERTS")
     else:
-        out.append(f"Run: {clean(model.run_id, 40)}   State: {model.state}   Elapsed: {elapsed(model.started)}")
-        out.append(f"Cost so far: ${model.cost:.4f}   Open flags: {len(model.flags)} {sorted(set(model.flags))[:3]}")
-        out.append(f"Pending approvals: {len(model.pending)} {list(model.pending.items())[:3]}")
+        out.append(
+            f"Run: {clean(model.run_id, 40)}   State: {model.state}   Elapsed: {elapsed(model.started, model.ended_at)}"
+        )
+        out.append(
+            f"Cost so far: ${model.cost:.4f}   Open flags: {len(model.flags)} {sorted(set(model.flags))[:3]}"
+        )
+        out.append(
+            f"Pending approvals: {len(model.pending)} {list(model.pending.items())[:3]}"
+        )
     out.append(f"Kill switch: {kill_text}")
     out.append("-" * 60)
     out.extend(event_line(e) for e in model.events)
@@ -153,9 +173,11 @@ def kill_status() -> str:
     try:
         with urllib.request.urlopen(STATUS_URL, timeout=1) as resp:
             data = json.loads(resp.read(512))
-        return "ENGAGED" if data.get("engaged") else "ready (not engaged)"
-    except Exception:
+        if isinstance(data, dict) and isinstance(data.get("engaged"), bool):
+            return "ENGAGED" if data["engaged"] else "ready (not engaged)"
+    except (OSError, ValueError):
         return "unknown (API not reachable)"
+    return "unknown (invalid API response)"
 
 
 def main() -> int:
@@ -171,7 +193,11 @@ def main() -> int:
         return 0
 
     os.system("")  # enables ANSI on Windows terminals
-    state = {"kill": "unknown", "footer": "type 'kill' then 'y' + Enter to stop the agent", "ask": False}
+    state = {
+        "kill": "unknown",
+        "footer": "type 'kill' then 'y' + Enter to stop the agent",
+        "ask": False,
+    }
 
     def poll_kill():
         while True:
@@ -183,11 +209,27 @@ def main() -> int:
             cmd = line.strip().lower()
             if state["ask"] and cmd == "y":
                 state["ask"] = False
-                r = subprocess.run(["uv", "run", "firstresponder", "kill"], capture_output=True, text=True, timeout=30)
-                state["footer"] = "kill sent: " + clean((r.stdout or r.stderr or "").strip().replace("\n", " | "), 70)
+                try:
+                    r = subprocess.run(
+                        ["uv", "run", "firstresponder", "kill"],
+                        capture_output=True,
+                        text=True,
+                        timeout=30,
+                        check=False,
+                    )
+                except (OSError, subprocess.TimeoutExpired):
+                    state["footer"] = (
+                        "Kill command did not complete. Check kill status."
+                    )
+                    continue
+                state["footer"] = "kill sent: " + clean(
+                    (r.stdout or r.stderr or "").strip().replace("\n", " | "), 70
+                )
             elif cmd == "kill":
                 state["ask"] = True
-                state["footer"] = "KILL THE AGENT? type y + Enter to confirm, anything else cancels"
+                state["footer"] = (
+                    "KILL THE AGENT? type y + Enter to confirm, anything else cancels"
+                )
             else:
                 state["ask"] = False
                 state["footer"] = "type 'kill' then 'y' + Enter to stop the agent"
@@ -198,7 +240,9 @@ def main() -> int:
         while True:
             for ev in tail.poll():
                 model.add(ev)
-            sys.stdout.write("\033[H\033[J" + render(model, state["kill"], state["footer"]) + "\n")
+            sys.stdout.write(
+                "\033[H\033[J" + render(model, state["kill"], state["footer"]) + "\n"
+            )
             sys.stdout.flush()
             time.sleep(0.5)
     except KeyboardInterrupt:

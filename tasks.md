@@ -47,9 +47,12 @@ Execute one task at a time and tick it off. Hours are budgets from kickoff (Nov 
 
 - [ ] **T19. Committed traces.** Save one clean resolved run, one escalated run, and one killed run to `traces/`. [R9, R11.3]
 - [ ] **T20. Docs.** README (run in under 15 minutes, limits), AGENT.md (architecture, tools, permissions), SAFETY.md (guardrails, kill switch, monitoring, audit). [R11.2]
+  - Updated the release docs for the host agent and terminal monitor. The documented setup time still needs a fresh-checkout measurement.
 - [ ] **T21. Fresh-clone test.** Clone to a clean machine and follow the README only. [R11.1]
 - [ ] **T22. Demo video.** One unattended run from alert to report, then the kill switch, at 3 minutes or less. No keyboard mid-run. [R11.4]
+  - Recording plan is in `DEMO_SCRIPT.md`. Video and measured end-to-end duration are pending.
 - [ ] **T23. Submit.** Make repo public, double-check no secrets, submit before Nov 30, 23:30 IST. Aim to be done by 20:00 IST for a buffer.
+  - Submission draft is in `SUBMISSION.md`. GitHub publication and the submission receipt are separate steps.
 - [ ] **T24. Near Miss post (optional).** Publish by Dec 7, 23:30 IST, tagging Hackathon Raptors.
 
 ## Cut list (drop in this order if time runs short)

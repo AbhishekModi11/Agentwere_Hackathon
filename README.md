@@ -1,81 +1,69 @@
 # First Responder
 
-First Responder is a sandboxed on-call incident agent for Agentware 2026, Track 5. The runnable demo currently covers the Compose sandbox, authenticated alert intake on the host, and local JSONL traces. Investigation, remediation, and reporting are pending.
+First Responder investigates deployment incidents for a single demo service. It connects an error-rate alert to logs, metrics, and deployment evidence, verifies a proposed cause, then rolls back or escalates. Built for Agentware 2026 Track 5, Developer Workflow.
 
-## Judge quickstart
-
-Allow 15 minutes for setup with Python 3.11+, `uv`, and a running Docker engine with Compose v2 already installed. First-time dependency and image downloads can affect timing. Run from the repository root. The default Compose services are the demo service and traffic generator. Leave the `full` profile off for host intake because its alerter points to an `agent` container that Compose does not define.
-
-### Windows PowerShell
-
-In terminal 1:
-
-```powershell
-uv sync
-docker compose -p firstresponder-sandbox up -d --build
-$env:ALERT_WEBHOOK_TOKEN = [guid]::NewGuid().ToString('N')
-$env:ALERT_WEBHOOK_TOKEN
-uv run uvicorn firstresponder.main:create_local_app --factory --host 127.0.0.1 --port 8080
+```mermaid
+flowchart LR
+    S[Compose demo service] --> A[Local alerter]
+    A --> I[FastAPI intake]
+    I --> O[Incident orchestrator]
+    O --> L[Groq structured proposals]
+    O --> G[Gateway and deterministic policy]
+    G --> S
+    G --> Q[SQLite approval queue]
+    O --> T[JSONL audit trace]
+    G --> T
+    T --> W[Terminal monitor]
+    T --> R[Postmortem and local mock channel]
 ```
 
-In terminal 2, paste the generated local token at the prompt:
+## Run the demo
+
+Install Python 3.11+, [uv](https://docs.astral.sh/uv/), and Docker with Compose v2. Run these commands from the repository root. The sandbox runs in Compose. The agent and alerter run on the host. Keep the Compose `full` profile off because it references an agent container that is absent.
+
+In PowerShell, prepare the environment in the first terminal:
 
 ```powershell
-$token = Read-Host 'Local alert token from terminal 1'
-$body = @{
-    service = 'demo-service'
-    metric = 'error_rate'
-    value = 0.2
-    threshold = 0.1
-    window_seconds = 60
-    fired_at = [DateTimeOffset]::UtcNow.ToString('o')
-    source = 'manual-demo'
-} | ConvertTo-Json -Compress
+uv sync --locked
+docker compose -p firstresponder-sandbox up -d --build --wait
+Copy-Item .env.example .env
+```
+
+For a new checkout, edit `.env` to set `LLM_MODEL=openai/gpt-oss-20b` and your `GROQ_API_KEY`. Set independent random values for `ALERT_WEBHOOK_TOKEN` and `CONTROL_TOKEN`. Keep `.env` local. The live demo sends synthetic sandbox evidence to Groq and requires a judge-supplied key. The automated offline tests use fixtures or local services.
+
+Start the agent in the first terminal. In a second terminal, run the alerter using the same environment file. In a third, start the monitor:
+
+```powershell
+uv run firstresponder serve
+# Second terminal
+$env:METRICS_URL = 'http://127.0.0.1:8000/metrics'
+$env:INTAKE_URL = 'http://127.0.0.1:8080/alert'
+uv run --env-file .env python sandbox/alerter/alerter.py
+# Third terminal
+uv run python scripts/watch.py --trace out/intake.jsonl
+```
+
+Check health and trigger the fault from another terminal:
+
+```powershell
+Invoke-RestMethod http://127.0.0.1:8080/health
 Invoke-RestMethod http://127.0.0.1:8000/health
-Invoke-RestMethod http://127.0.0.1:8080/alert -Method Post -ContentType 'application/json' -Headers @{'X-Alert-Token' = $token} -Body $body
-Get-Content out/intake.jsonl -Tail 10 -Wait
+docker compose -p firstresponder-sandbox run --rm deploy-cli deploy v2
 ```
 
-### Linux / macOS
+At the default threshold, the measured error rate should trigger an alert. The agent collects evidence, verifies the hypothesis, attempts the allowed rollback to `v1`, then checks error-rate recovery. Inspect `out/intake.jsonl`, `out/postmortems/`, and `out/channel.log` for the resulting state and audit records. Use a fresh checkout or set `FIRSTRESPONDER_TRACE_PATH` to a fresh path and pass that same path to the monitor.
 
-In terminal 1:
+## Controls and verification
 
-```sh
-uv sync
-docker compose -p firstresponder-sandbox up -d --build
-export ALERT_WEBHOOK_TOKEN="$(uv run python -c 'import secrets; print(secrets.token_hex(16))')"
-printf '%s\n' "$ALERT_WEBHOOK_TOKEN"
-uv run uvicorn firstresponder.main:create_local_app --factory --host 127.0.0.1 --port 8080
-```
+- Set `AUTO_APPROVE_ROLLBACK=false` before starting the agent to exercise human approval. Use `uv run firstresponder approvals`, then `uv run firstresponder approve <id>` or `uv run firstresponder deny <id>`. Without approval the run escalates at the applicable deadline.
+- Use `uv run firstresponder kill`, `kill-status`, and `kill-reset` for emergency control. Run the kill drill separately from the unattended recovery. A killed run produces a local postmortem and a summary-skip trace event.
+- The local API exposes `/docs` on port 8080. Terminal snapshots use `uv run python scripts/watch.py --trace traces/resolved.jsonl --once`.
+- Run `uv run pytest -q` and `uv run ruff check . && uv run ruff format --check .`. Docker integration tests use the `firstresponder-sandbox` project. Run them separately from a live demo.
 
-In terminal 2, paste the generated local token at the prompt:
+## Implementation and evidence
 
-```sh
-printf 'Local alert token from terminal 1: '
-IFS= read -r token
-curl -fsS http://127.0.0.1:8000/health
-curl -fsS http://127.0.0.1:8080/alert \
-  -H "X-Alert-Token: $token" -H 'Content-Type: application/json' \
-  --data "{\"service\":\"demo-service\",\"metric\":\"error_rate\",\"value\":0.2,\"threshold\":0.1,\"window_seconds\":60,\"fired_at\":\"$(date -u +%Y-%m-%dT%H:%M:%SZ)\",\"source\":\"manual-demo\"}"
-tail -n 10 -f out/intake.jsonl
-```
+Python, FastAPI, Pydantic, HTTPX, Typer, SQLite, JSONL, and Docker Compose. `src/firstresponder/` contains the agent, `sandbox/` contains the service and traffic tools, `scripts/` contains the monitor, and `tests/` holds verification fixtures and tests.
 
-The manual alert supplies sample metric values to exercise intake. Expect HTTP 202 and an `incident_started` event. The standalone callback completes without investigating. Use Ctrl+C to stop the trace viewer and host API. Stop the sandbox with `docker compose -p firstresponder-sandbox down`.
+The [recorded live resolved trace](traces/resolved.jsonl) shows 8.327 seconds from intake to recovery, with 901 and 697 total tokens across its two calls. See [test results](reports/FINAL_TEST_REPORT.md), [agent behavior](AGENT.md), and [safety limitations](SAFETY.md). The terminal is the current live monitor. The planned browser dashboard, SSE, fresh-clone timing, model benchmarks, and an end-to-end video still require verification.
 
-### Groq and operator commands
-
-Start the host agent with `uv run firstresponder serve`. In the ignored local `.env`, set `LLM_PROVIDER=groq`, `LLM_MODEL=openai/gpt-oss-20b`, `GROQ_API_KEY`, and the local alert token. Create the file from `.env.example` if needed. The intake-only command above can still verify webhooks without Groq.
-
-The configured Groq free-tier limits are 30 requests and 8,000 tokens per minute. The agent reserves both across runs, targets at most 2,500 estimated input tokens per call, and caps completion at 600 tokens per call. Actual tokens per incident are pending a live measurement. Trace events named `llm_usage` record the provider's token counts. Allow at least 90 seconds between cold-started live retakes.
-
-Terminal trace following works with the shell commands above. The dedicated `watch` command, live monitor, approval queue, and CLI `approve` are pending. See [AGENT.md](AGENT.md) and [SAFETY.md](SAFETY.md) for the tool and safety boundaries.
-
-## Verification
-
-Run `uv run pytest -q`, `uv run ruff check .`, and `uv run ruff format --check .`. Docker integration tests may skip when Docker is unavailable. Run the local sanitizer fixture tests with `uv run pytest -q tests/unit/test_sanitizer.py`. Official Trap Pack fixtures and results and sample run traces are pending. `make trap` is pending.
-
-## TODO
-
-- Finish the approval queue and incident reporting.
-- Add terminal `watch` and CLI `approve`, then time the complete fresh-clone flow.
-- Commit real run traces and official Trap Pack results.
+MIT licensed. Built for the Agentware 2026 hackathon.
