@@ -31,7 +31,9 @@ Execute one task at a time and tick it off. Hours are budgets from kickoff (Nov 
   - payload errors are missing evidence, not findings; the prompt must say window_minutes=1 is the only supported value
 - [ ] **T13. Remediation + confirmation.** Gated `rollback`, post-action error-rate check, single retry rule. [R3.2, R3.3, R3.4]
 - [ ] **T14. Approval queue.** CLI and dashboard approval for high-risk actions, with timeout abstain. [R4.3]
-- [ ] **T15. Reporter.** Postmortem markdown plus mock-channel summary on every end state. [R10]
+  - CLI and authenticated API are implemented. Dashboard approval remains open.
+- [x] **T15. Reporter.** Postmortem markdown plus mock-channel summary on every end state except while the kill switch is engaged. [R10]
+  - Document in SAFETY.md that after a kill the agent performs no further tool or model actions and its only report output is the local postmortem. The trace records `summary_skipped`.
 
 - [ ] **T15b. Containerize the agent app.** Add it to `docker-compose.yml` (service `agent`, port `127.0.0.1:8080:8080`) so `docker compose up` runs the sandbox, alerter, and agent together. [R11.1]
 

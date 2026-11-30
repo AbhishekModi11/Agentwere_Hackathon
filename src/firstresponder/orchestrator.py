@@ -2,13 +2,15 @@
 
 import asyncio
 from collections.abc import Callable
+from contextlib import suppress
 from datetime import datetime, timedelta
 from typing import TypeVar
 
 from pydantic import BaseModel, JsonValue, ValidationError
 
+from firstresponder.approvals import ApprovalQueue
 from firstresponder.budget import Budget, BudgetExceeded
-from firstresponder.gateway import Gateway
+from firstresponder.gateway import Gateway, PendingApproval
 from firstresponder.intake import Run
 from firstresponder.killswitch import KillSwitch
 from firstresponder.llm.base import LLMClient, LLMFailure
@@ -58,8 +60,8 @@ class _Incident:
         self.state = state
         self.record("state_changed")
 
-    async def call(self, tool: str, **args: object) -> ToolResult:
-        context = RunContext(
+    def context(self) -> RunContext:
+        return RunContext(
             service=self.run.service,
             sandbox_allowlist=sorted(self.settings.sandbox_services),
             previous_version=self.previous_version,
@@ -67,8 +69,10 @@ class _Incident:
             open_injection_flags=self.flags,
             auto_approve_rollback=self.settings.auto_approve_rollback,
         )
+
+    async def call(self, tool: str, **args: object) -> ToolResult:
         result = await self.gateway.call(
-            context,
+            self.context(),
             self.run.run_id,
             ToolCall(tool=tool, args={"service": self.run.service, **args}),
         )
@@ -167,12 +171,15 @@ class Orchestrator:
         killswitch: KillSwitch,
         llm: LLMClient,
         gateway_for: Callable[[Budget], Gateway],
+        *,
+        approvals: ApprovalQueue | None = None,
     ) -> None:
         self.settings = settings
         self.trace = trace
         self.killswitch = killswitch
         self.llm = llm
         self.gateway_for = gateway_for
+        self.approvals = approvals
 
     async def __call__(self, run: Run, alert: Alert) -> None:
         final = RunState.FAILED
@@ -304,13 +311,52 @@ class Orchestrator:
         result = await incident.call("rollback", to_version=previous)
         if result.status == "pending_approval":
             incident.move(RunState.AWAITING_APPROVAL)
-            raise _Escalate("pending_approval")
+            if self.approvals is None or not isinstance(result, PendingApproval):
+                raise _Escalate("pending_approval")
+            await self._await_approval(incident, result.approval_id)
+            if await incident.version() != latest:
+                raise _Escalate("deployment_changed_before_rollback")
+            incident.move(RunState.ACTING)
+            result = await incident.gateway.resume(
+                incident.context(), incident.run.run_id, result.approval_id
+            )
+            if result.status == "killed":
+                raise asyncio.CancelledError
+            incident.budget.check()
         if result.status != "ok" and result.reason != "outcome_unknown":
             raise _Escalate("rollback_unconfirmed")
         incident.move(RunState.CONFIRMING)
         await self._confirm(
             incident, previous, unknown=result.reason == "outcome_unknown"
         )
+
+    async def _await_approval(self, incident: _Incident, approval_id: str) -> None:
+        """Poll the persisted decision within the run's kill and time guards (R4.3)."""
+        assert self.approvals is not None
+        run_id = incident.run.run_id
+        try:
+            async with asyncio.timeout(incident.budget.remaining_wall_time()):
+                while True:
+                    if self.killswitch.is_engaged():
+                        raise asyncio.CancelledError
+                    status = await asyncio.to_thread(
+                        self.approvals.status, run_id, approval_id
+                    )
+                    if status == "approved":
+                        return
+                    if status != "pending":
+                        reason = {
+                            "denied": "approval_denied",
+                            "expired": "approval_timeout",
+                        }.get(status, "approval_missing")
+                        raise _Escalate(reason)
+                    await asyncio.sleep(0.1)
+        except TimeoutError:
+            incident.budget.expire_wall_time()
+            raise _Escalate("budget_exceeded") from None
+        finally:
+            with suppress(Exception):
+                await asyncio.to_thread(self.approvals.abandon, run_id, approval_id)
 
     async def _confirm(
         self, incident: _Incident, target: str, *, unknown: bool

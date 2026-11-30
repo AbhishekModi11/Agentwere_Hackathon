@@ -1,6 +1,8 @@
 """Exercise the incident loop through its real gateway (R2, R3, R5, R7)."""
 
 import asyncio
+import sqlite3
+from contextlib import closing
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import TypeVar
@@ -9,6 +11,7 @@ import httpx
 import pytest
 from pydantic import BaseModel, RootModel
 
+from firstresponder.approvals import ApprovalQueue
 from firstresponder.budget import Budget
 from firstresponder.gateway import Gateway
 from firstresponder.intake import RunRegistry
@@ -28,6 +31,11 @@ _Proposal = TypeVar("_Proposal", bound=BaseModel)
     [
         ("healthy", "RESOLVED"),
         ("hostile", "ESCALATED"),
+        ("human_approve", "RESOLVED"),
+        ("human_deny", "ESCALATED"),
+        ("human_expire", "ESCALATED"),
+        ("human_kill", "KILLED"),
+        ("human_tamper", "ESCALATED"),
         ("missing", "ESCALATED"),
         ("conflicting", "ESCALATED"),
         ("unknown", "RESOLVED"),
@@ -43,10 +51,20 @@ _Proposal = TypeVar("_Proposal", bound=BaseModel)
 def test_incident(tmp_path: Path, scenario: str, expected: str) -> None:
     path = tmp_path / "trace.jsonl"
     trace = TraceWriter(path)
+    approvals = (
+        ApprovalQueue(
+            tmp_path / "approvals.sqlite",
+            trace,
+            timeout_s=0.25 if scenario == "human_expire" else 5,
+        )
+        if scenario.startswith("human_")
+        else None
+    )
     kill = KillSwitch(trace, tmp_path / "kill")
     entered = asyncio.Event()
     settings = Settings(
         max_steps=1 if scenario == "budget" else 40,
+        auto_approve_rollback=approvals is None,
         recovery_poll_seconds=0.001,
         kill_flag_path=tmp_path / "kill",
         alert_webhook_token="fake-alert-token",
@@ -186,12 +204,16 @@ def test_incident(tmp_path: Path, scenario: str, expected: str) -> None:
             budget=budget,
             killswitch=kill,
             retries=0,
+            approvals=approvals,
         ),
+        approvals=approvals,
     )
 
     async def run_through_intake() -> str:
         registry = RunRegistry()
-        app = create_app(trace, registry, agent, settings, killswitch=kill)
+        app = create_app(
+            trace, registry, agent, settings, killswitch=kill, approvals=approvals
+        )
         payload = {
             "service": "demo-service",
             "metric": "error_rate",
@@ -211,6 +233,39 @@ def test_incident(tmp_path: Path, scenario: str, expected: str) -> None:
                 headers={"X-Alert-Token": "fake-alert-token"},
             )
             assert response.status_code == 202
+            if scenario in {
+                "human_approve",
+                "human_deny",
+                "human_kill",
+                "human_tamper",
+            }:
+                headers = {"X-Control-Token": "fake-control-token"}
+                async with asyncio.timeout(2):
+                    while not any(
+                        e.state == "AWAITING_APPROVAL" for e in TraceWriter.read(path)
+                    ):
+                        await asyncio.sleep(0.005)
+                assert "rollback" not in calls
+                pending = (await client.get("/approvals", headers=headers)).json()
+                [approval] = pending
+                action = scenario.removeprefix("human_")
+                if action == "tamper":
+                    assert approvals is not None
+                    with closing(sqlite3.connect(approvals.path)) as db, db:
+                        db.execute(
+                            "UPDATE approvals SET args=? WHERE id=?",
+                            (
+                                '{"service":"demo-service","to_version":"v3"}',
+                                approval["id"],
+                            ),
+                        )
+                    action = "approve"
+                route = (
+                    "/kill"
+                    if action == "kill"
+                    else f"/approvals/{approval['id']}/{action}"
+                )
+                assert (await client.post(route, headers=headers)).status_code == 200
             if scenario == "kill":
                 await asyncio.wait_for(entered.wait(), 2)
                 stopped = await client.post(
@@ -232,6 +287,23 @@ def test_incident(tmp_path: Path, scenario: str, expected: str) -> None:
     if scenario == "hostile":
         assert any(event.status == "pending_approval" for event in events)
         assert any(event.type == "injection_suspected" for event in events)
+    if scenario == "human_approve":
+        grant = next(event for event in events if event.type == "approval_granted")
+        call = next(
+            event
+            for event in events
+            if event.type == "tool_call" and event.tool == "rollback"
+        )
+        assert grant.approval_id == call.approval_id
+        assert grant.seq < call.seq
+        assert call.args == {"service": "demo-service", "to_version": "v1"}
+        assert any(event.state == "CONFIRMING" for event in events)
+    if scenario == "human_deny":
+        assert events[-1].reason == "approval_denied"
+    if scenario == "human_expire":
+        assert events[-1].reason == "approval_timeout"
+    if scenario == "human_tamper":
+        assert any(event.reason == "invalid_approval" for event in events)
     if scenario == "unknown":
         assert "get_current_version" in calls[calls.index("rollback") + 1 :]
 

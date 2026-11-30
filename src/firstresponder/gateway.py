@@ -65,6 +65,14 @@ class Approvals(Protocol):
         self, run_id: str, call: ToolCall, policy_result: PolicyResult
     ) -> str: ...
 
+    def consume(self, run_id: str, approval_id: str) -> ToolCall | None: ...
+
+
+class PendingApproval(ToolResult):
+    """Return the persisted request ID to the trusted run owner (R4.3)."""
+
+    approval_id: str
+
 
 class _DefaultKillSwitch:
     def is_engaged(self) -> bool:
@@ -74,6 +82,9 @@ class _DefaultKillSwitch:
 class _DefaultApprovals:
     def request(self, run_id: str, call: ToolCall, policy_result: PolicyResult) -> str:
         return uuid4().hex
+
+    def consume(self, run_id: str, approval_id: str) -> ToolCall | None:
+        return None
 
 
 def _prepare_call(name: str, call: ToolCall, ctx: RunContext) -> ToolCall:
@@ -133,12 +144,18 @@ class Gateway:
             killswitch if killswitch is not None else _DefaultKillSwitch()
         )
         self._approvals = approvals if approvals is not None else _DefaultApprovals()
+        self._approval_bindings: dict[str, tuple[str, ToolCall]] = {}
         self._retries = retries
         self._backoff_s = backoff_s
 
     def release_budget(self, run_id: str) -> None:
         """Release a fallback budget once its run has finished (R6.3)."""
         self._fallback_budgets.pop(run_id, None)
+        self._approval_bindings = {
+            key: value
+            for key, value in self._approval_bindings.items()
+            if value[0] != run_id
+        }
 
     def _budget_for(self, run_id: str) -> Budget:
         if self._budget is not None:
@@ -153,13 +170,45 @@ class Gateway:
 
     async def call(self, ctx: RunContext, run_id: str, call: ToolCall) -> ToolResult:
         """Authorize, invoke and trace one proposed call (R4, R6, R9.1)."""
+        return await self._call(ctx, run_id, call)
+
+    async def resume(
+        self, ctx: RunContext, run_id: str, approval_id: str
+    ) -> ToolResult:
+        """Claim the original call and authorize it again (R4.3)."""
+        binding = self._approval_bindings.get(approval_id)
+        call = None
+        if binding is not None and binding[0] == run_id:
+            try:
+                call = self._approvals.consume(run_id, approval_id)
+            except Exception:  # noqa: BLE001 - Queue errors cannot grant approval.
+                call = None
+        if call is None or binding is None or call != binding[1]:
+            self._trace.write(
+                run_id,
+                "tool_result",
+                approval_id=approval_id,
+                status="blocked",
+                reason="invalid_approval",
+            )
+            return ToolResult(status="blocked", tool="", reason="invalid_approval")
+        del self._approval_bindings[approval_id]
+        return await self._call(ctx, run_id, call, approval_id)
+
+    async def _call(
+        self,
+        ctx: RunContext,
+        run_id: str,
+        call: ToolCall,
+        approved_id: str | None = None,
+    ) -> ToolResult:
         try:
             name = policy._identifier(call.tool)
         except (AttributeError, ValueError):
             name = "<invalid>"
         decision = "not_evaluated"
         rule_id = None
-        approval_id = None
+        approval_id = approved_id
         ref = None
         attempt = None
 
@@ -202,6 +251,8 @@ class Gateway:
                 flags=result.flags,
                 evidence=result.data if status == "ok" else None,
             )
+            if status == "pending_approval" and approval_id is not None:
+                return PendingApproval(**result.model_dump(), approval_id=approval_id)
             return result
 
         def block(reason: str) -> ToolResult:
@@ -242,8 +293,10 @@ class Gateway:
             except (KeyError, ValueError):
                 return block("invalid_tool_args")
 
-            if checked.decision == Decision.REQUIRE_APPROVAL:
-                record("approval_requested", status="pending_approval")
+            if approved_id is not None and (prepared != call or checked.risk != "high"):
+                return block("approval_action_mismatch")
+
+            if checked.decision == Decision.REQUIRE_APPROVAL and approved_id is None:
                 try:
                     approval_id = self._approvals.request(run_id, prepared, checked)
                     if not isinstance(approval_id, str) or not approval_id:
@@ -251,9 +304,18 @@ class Gateway:
                 except Exception:  # noqa: BLE001 - Queue errors cannot grant approval.
                     approval_id = None
                     return finish("failed", "approval_error")
+                self._approval_bindings[approval_id] = (
+                    run_id,
+                    prepared.model_copy(deep=True),
+                )
+                record(
+                    "approval_requested",
+                    status="pending_approval",
+                    approval_id=approval_id,
+                )
                 return finish("pending_approval")
 
-            if rule_id == "R4.7" and name == "rollback":
+            if rule_id == "R4.7" and name == "rollback" and approved_id is None:
                 record("policy_auto_approved")
 
             trace_args = {
@@ -289,6 +351,7 @@ class Gateway:
                     attempt=attempt,
                     result_ref=ref,
                     cost_usd=0.0,
+                    approval_id=approved_id,
                 )
                 try:
                     remaining = concrete.remaining_wall_time() if concrete else None

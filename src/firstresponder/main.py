@@ -6,18 +6,23 @@ from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from hmac import compare_digest
 from pathlib import Path
+from typing import Literal
 
 from fastapi import Depends, FastAPI, HTTPException, Request
 
+from firstresponder.approvals import Approval, ApprovalQueue
 from firstresponder.budget import Budget
 from firstresponder.gateway import Gateway
 from firstresponder.intake import Intake, Run, RunRegistry
 from firstresponder.killswitch import KillSwitch
 from firstresponder.llm.groq_client import GroqClient
 from firstresponder.orchestrator import Orchestrator
+from firstresponder.reporter import Reporter
 from firstresponder.schemas.alert import Alert
+from firstresponder.schemas.tool_args import RunContext
+from firstresponder.schemas.trace_events import TraceEvent
 from firstresponder.settings import Settings
-from firstresponder.tools import build_tools
+from firstresponder.tools import DEMO_SERVICE, build_tools
 from firstresponder.trace import TraceWriter
 
 
@@ -28,6 +33,8 @@ def create_app(
     settings: Settings,
     *,
     killswitch: KillSwitch | None = None,
+    approvals: ApprovalQueue | None = None,
+    on_run_ended: Callable[[str], Awaitable[None]] | None = None,
 ) -> FastAPI:
     """Wire the intake routes and manage callback tasks (R1)."""
     killswitch = (
@@ -40,9 +47,25 @@ def create_app(
     control_token = (
         control_secret.get_secret_value().encode() if control_secret else b""
     )
+    reports: set[asyncio.Task[None]] = set()
+
+    async def finish_report(run_id: str) -> None:
+        if on_run_ended is not None:
+            await on_run_ended(run_id)
+
+    def schedule_report(event: TraceEvent) -> None:
+        if event.type == "run_ended":
+            task = asyncio.get_running_loop().create_task(finish_report(event.run_id))
+            reports.add(task)
+            task.add_done_callback(reports.discard)
+
+    if on_run_ended is not None:
+        trace.subscribe(schedule_report)
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+        if approvals is not None:
+            await asyncio.to_thread(approvals.expire_stale)
         await killswitch.start_watcher()
         try:
             yield
@@ -52,6 +75,7 @@ def create_app(
             for task in tasks:
                 task.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)
+            await asyncio.gather(*reports, return_exceptions=True)
 
     app = FastAPI(lifespan=lifespan)
     app.state.killswitch = killswitch
@@ -63,6 +87,33 @@ def create_app(
         supplied = request.headers.get("X-Control-Token", "").encode()
         if not compare_digest(supplied, control_token):
             raise HTTPException(401, "Unauthorized")
+
+    @app.get("/approvals", dependencies=[Depends(require_control_token)])
+    async def list_approvals() -> list[Approval]:
+        if approvals is None:
+            raise HTTPException(503, "Approval queue is unavailable")
+        return await asyncio.to_thread(approvals.pending)
+
+    @app.post(
+        "/approvals/{approval_id}/{decision}",
+        dependencies=[Depends(require_control_token)],
+    )
+    async def decide_approval(
+        approval_id: str,
+        decision: Literal["approve", "deny"],
+        request: Request,
+    ) -> dict[str, str]:
+        if approvals is None:
+            raise HTTPException(503, "Approval queue is unavailable")
+        async for chunk in request.stream():
+            if chunk:
+                raise HTTPException(422, "Approval requires an ID only")
+        approved = decision == "approve"
+        if not await asyncio.to_thread(
+            approvals.decide, approval_id, approved=approved
+        ):
+            raise HTTPException(409, "Approval is no longer pending")
+        return {"id": approval_id, "status": "approved" if approved else "denied"}
 
     @app.get("/kill/status")
     async def kill_status() -> dict[str, bool | str | None]:
@@ -128,9 +179,16 @@ def create_agent_app() -> FastAPI:
     trace = _local_trace(settings)
     killswitch = KillSwitch(trace, settings.kill_flag_path)
     tools = build_tools(settings, killswitch=killswitch)
+    approvals = ApprovalQueue(
+        Path("out/approvals.sqlite3"),
+        trace,
+        timeout_s=float(os.getenv("APPROVAL_TIMEOUT_SECONDS", "120")),
+    )
 
     def gateway_for(budget: Budget) -> Gateway:
-        return Gateway(trace, tools, budget=budget, killswitch=killswitch)
+        return Gateway(
+            trace, tools, budget=budget, killswitch=killswitch, approvals=approvals
+        )
 
     agent = Orchestrator(
         settings,
@@ -138,5 +196,33 @@ def create_agent_app() -> FastAPI:
         killswitch,
         GroqClient(settings, trace),
         gateway_for,
+        approvals=approvals,
     )
-    return create_app(trace, RunRegistry(), agent, settings, killswitch=killswitch)
+    reporter = Reporter(
+        Path(os.getenv("FIRSTRESPONDER_TRACE_PATH", "out/intake.jsonl")),
+        Path("out/postmortems"),
+        trace,
+    )
+
+    async def report_run(run_id: str) -> None:
+        context = RunContext(
+            service=DEMO_SERVICE,
+            sandbox_allowlist=sorted(settings.sandbox_services),
+            previous_version="unknown",
+            hypothesis_verified=False,
+            open_injection_flags=[],
+        )
+        channel_gateway = Gateway(
+            trace, {"post_channel": tools["post_channel"]}, killswitch=killswitch
+        )
+        await reporter.finish(run_id, channel_gateway, context, killswitch)
+
+    return create_app(
+        trace,
+        RunRegistry(),
+        agent,
+        settings,
+        killswitch=killswitch,
+        approvals=approvals,
+        on_run_ended=report_run,
+    )

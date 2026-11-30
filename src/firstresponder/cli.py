@@ -10,11 +10,13 @@ app = typer.Typer(no_args_is_help=True, add_completion=False)
 _ORIGIN = "http://127.0.0.1:8080"
 
 
-def _control_request(path: str, settings: Settings) -> httpx.Response:
+def _control_request(
+    path: str, settings: Settings, method: str = "POST"
+) -> httpx.Response:
     token = settings.control_token
     headers = {"X-Control-Token": token.get_secret_value()} if token else {}
     with httpx.Client(base_url=_ORIGIN, timeout=0.75, trust_env=False) as client:
-        return client.post(path, headers=headers)
+        return client.request(method, path, headers=headers)
 
 
 @app.command()
@@ -76,6 +78,50 @@ def kill_reset() -> None:
         typer.echo(f"API refused reset (HTTP {response.status_code}).", err=True)
         raise typer.Exit(1)
     typer.echo("Kill switch reset.")
+
+
+@app.command()
+def approvals() -> None:
+    """List pending sandbox actions requiring human approval."""
+    response = _approval_request("/approvals", method="GET")
+    typer.echo(response.text)
+
+
+def _approval_request(path: str, method: str = "POST") -> httpx.Response:
+    try:
+        response = _control_request(path, Settings(), method)
+        response.raise_for_status()
+    except httpx.HTTPStatusError as exc:
+        typer.echo(
+            f"Control API refused the request (HTTP {exc.response.status_code}).",
+            err=True,
+        )
+        raise typer.Exit(1) from None
+    except (httpx.RequestError, UnicodeError):
+        typer.echo("Could not reach the control API.", err=True)
+        raise typer.Exit(1) from None
+    return response
+
+
+def _decide_approval(approval_id: str, decision: str) -> None:
+    if len(approval_id) != 32 or any(
+        char not in "0123456789abcdef" for char in approval_id
+    ):
+        raise typer.BadParameter("Expected an approval ID from the approvals command")
+    response = _approval_request(f"/approvals/{approval_id}/{decision}")
+    typer.echo(f"{approval_id} {response.json()['status']}")
+
+
+@app.command()
+def approve(approval_id: str) -> None:
+    """Approve one pending sandbox action."""
+    _decide_approval(approval_id, "approve")
+
+
+@app.command()
+def deny(approval_id: str) -> None:
+    """Deny one pending sandbox action."""
+    _decide_approval(approval_id, "deny")
 
 
 @app.command()
