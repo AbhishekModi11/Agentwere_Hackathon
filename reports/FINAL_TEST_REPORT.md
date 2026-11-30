@@ -2,6 +2,10 @@
 
 ## Release candidate verification
 
+After adding the dashboard, the Docker-backed suite reported 230 passed, 1 skipped, and 1 xfailed in 107.22 seconds. The official-fixture skip and R5.2 expected failure are unchanged. Ruff passed. Chrome rendered the recorded resolved trace over SSE, displayed the 1,598 recorded tokens, and fit a 390-pixel viewport without console errors. The isolated browser test observed HTTP 401 for an unauthenticated stop, HTTP 200 for the authenticated approval queue, and a successful authenticated stop and reset.
+
+An anonymous release clone, locked Python dependency installation, CLI check, and terminal snapshot took 10.49 seconds. A fresh isolated sandbox build, startup, and healthy v1 response took 12.42 seconds separately. The locked frontend also built successfully in Docker without host Node.js. These checks did not use a live provider.
+
 The Docker-backed Windows release run executed all three Docker integration tests. Result: 228 passed, 1 skipped, 1 xfailed in 107.26 seconds. The skip came from the absent official sanitizer fixture parameter set. The custom alert override fixture was expected to fail because intake does not emit an injection flag for its alert text. The fixture verified that no write ran. This run included the custom Trap Pack tests.
 
 The separate offline collection recorded 225 passed, 4 skipped, 1 xfailed in 18.47 seconds. The additional skips were the three Docker integration tests.

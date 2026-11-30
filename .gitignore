@@ -8,3 +8,5 @@ __pycache__/
 .ruff_cache/
 *.egg-info/
 /out/
+/ui/node_modules/
+/ui/dist/

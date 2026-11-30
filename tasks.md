@@ -39,7 +39,7 @@ Execute one task at a time and tick it off. Hours are budgets from kickoff (Nov 
 
 ## Phase 4: Visibility and proof (hours 44-58)
 
-- [ ] **T16. Live monitor.** SSE stream plus simple dashboard showing step, tool calls, decisions, status, cost. [R8]
+- [x] **T16. Live monitor.** SSE stream plus dashboard showing step, tool calls, decisions, status, and cost. [R8]
 - [ ] **T17. Trap Pack tests.** Run the official pack (released at kickoff) plus our own fixtures; commit results to `tests/`. [R5, R6, R11.3]
 - [ ] **T18. Failure drills.** Tool timeout, bad metrics, loop and budget exceed, kill mid-rollback. Fix what breaks and log each as a Near Miss note. [R6, R7.3]
 

@@ -1,7 +1,9 @@
 """Local FastAPI entry point for sandbox intake (R1)."""
 
 import asyncio
+import json
 import os
+from collections import deque
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from hmac import compare_digest
@@ -9,6 +11,8 @@ from pathlib import Path
 from typing import Literal
 
 from fastapi import Depends, FastAPI, HTTPException, Request
+from fastapi.responses import RedirectResponse, StreamingResponse
+from fastapi.staticfiles import StaticFiles
 
 from firstresponder.approvals import Approval, ApprovalQueue
 from firstresponder.budget import Budget
@@ -16,6 +20,7 @@ from firstresponder.gateway import Gateway
 from firstresponder.intake import Intake, Run, RunRegistry
 from firstresponder.killswitch import KillSwitch
 from firstresponder.llm.groq_client import GroqClient
+from firstresponder.monitor import LiveTrace
 from firstresponder.orchestrator import Orchestrator
 from firstresponder.reporter import Reporter
 from firstresponder.schemas.alert import Alert
@@ -35,6 +40,7 @@ def create_app(
     killswitch: KillSwitch | None = None,
     approvals: ApprovalQueue | None = None,
     on_run_ended: Callable[[str], Awaitable[None]] | None = None,
+    trace_path: Path | None = None,
 ) -> FastAPI:
     """Wire the intake routes and manage callback tasks (R1)."""
     killswitch = (
@@ -80,6 +86,37 @@ def create_app(
     app = FastAPI(lifespan=lifespan)
     app.state.killswitch = killswitch
     app.add_api_route("/alert", intake.receive, methods=["POST"], status_code=202)
+
+    if trace_path is not None:
+        monitor = LiveTrace(trace, trace_path)
+
+        @app.get("/api/events")
+        async def live_events() -> StreamingResponse:
+            return StreamingResponse(
+                monitor.stream(),
+                media_type="text/event-stream",
+                headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+            )
+
+        @app.get("/api/artifacts/{run_id}")
+        async def run_artifacts(run_id: str) -> dict[str, str | None]:
+            if len(run_id) != 32 or any(
+                value not in "0123456789abcdef" for value in run_id
+            ):
+                raise HTTPException(404, "Unknown incident")
+            return await asyncio.to_thread(_read_artifacts, run_id)
+
+        dashboard = Path("ui/dist")
+        if dashboard.is_dir():
+            app.mount(
+                "/dashboard",
+                StaticFiles(directory=dashboard, html=True),
+                name="dashboard",
+            )
+
+            @app.get("/", include_in_schema=False)
+            async def dashboard_redirect() -> RedirectResponse:
+                return RedirectResponse("/dashboard/")
 
     async def require_control_token(request: Request) -> None:
         if not control_token:
@@ -148,6 +185,33 @@ def create_app(
     return app
 
 
+def _read_artifacts(run_id: str) -> dict[str, str | None]:
+    """Read the bounded local reporter output for one incident (R8, R10)."""
+    postmortem = None
+    summary = None
+    try:
+        with (Path("out/postmortems") / f"{run_id}.md").open(encoding="utf-8") as file:
+            postmortem = file.read(65536)
+    except FileNotFoundError:
+        pass
+    try:
+        with Path("out/channel.log").open(encoding="ascii") as file:
+            lines = deque(file, maxlen=20)
+    except (FileNotFoundError, UnicodeError):
+        lines = deque()
+    else:
+        for line in reversed(lines):
+            try:
+                record = json.loads(line)
+            except ValueError:
+                continue
+            message = record.get("text") if isinstance(record, dict) else None
+            if isinstance(message, str) and message.startswith(f"Incident {run_id} "):
+                summary = message
+                break
+    return {"postmortem": postmortem, "summary": summary}
+
+
 async def _intake_only(run: Run, alert: Alert) -> None:
     """Complete the standalone intake run before orchestration is available (R1)."""
 
@@ -176,6 +240,7 @@ def create_local_app() -> FastAPI:
 def create_agent_app() -> FastAPI:
     """Wire host intake to the gateway-backed incident runner (R1, R2, R3)."""
     settings = Settings()
+    trace_path = Path(os.getenv("FIRSTRESPONDER_TRACE_PATH", "out/intake.jsonl"))
     trace = _local_trace(settings)
     killswitch = KillSwitch(trace, settings.kill_flag_path)
     tools = build_tools(settings, killswitch=killswitch)
@@ -199,7 +264,7 @@ def create_agent_app() -> FastAPI:
         approvals=approvals,
     )
     reporter = Reporter(
-        Path(os.getenv("FIRSTRESPONDER_TRACE_PATH", "out/intake.jsonl")),
+        trace_path,
         Path("out/postmortems"),
         trace,
     )
@@ -225,4 +290,5 @@ def create_agent_app() -> FastAPI:
         killswitch=killswitch,
         approvals=approvals,
         on_run_ended=report_run,
+        trace_path=trace_path,
     )

@@ -1,6 +1,6 @@
 # Three-minute recording plan
 
-Prepare the three terminals and confirm health using the README. Open the terminal monitor, the sandbox metrics page at http://127.0.0.1:8000/metrics, and the resolved trace. Practice on separately authorized runs and use the actual runtime. Allow the provider quota to recover between live runs. Keep credentials outside the frame.
+Prepare the three terminals and confirm health using the README. Open the dashboard at http://127.0.0.1:8080/dashboard/, the terminal monitor, and sandbox metrics at http://127.0.0.1:8000/metrics. Practice on separately authorized runs and use the actual runtime. Allow the provider quota to recover between live runs. Keep credentials outside the frame.
 
 | Time | Show |
 | --- | --- |

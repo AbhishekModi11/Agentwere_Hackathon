@@ -13,7 +13,7 @@ flowchart LR
     G --> Q[SQLite approval queue]
     O --> T[JSONL audit trace]
     G --> T
-    T --> W[Terminal monitor]
+    T --> W[Browser and terminal monitors]
     T --> R[Postmortem and local mock channel]
 ```
 
@@ -55,6 +55,8 @@ At the default threshold, the measured error rate should trigger an alert. The a
 
 ## Controls and verification
 
+To use the browser dashboard, run `docker build --output type=local,dest=ui/dist ui` from the repository root. This builds the frontend without installing Node.js on the host. If Node.js is already installed, use `npm ci --prefix ui` and `npm run build --prefix ui`. Start or restart the host agent and open http://127.0.0.1:8080/dashboard/. The error-rate chart shows samples collected during the selected incident. Enter the local control token to manage the approval queue and kill switch.
+
 - Set `AUTO_APPROVE_ROLLBACK=false` before starting the agent to exercise human approval. Use `uv run firstresponder approvals`, then `uv run firstresponder approve <id>` or `uv run firstresponder deny <id>`. Without approval the run escalates at the applicable deadline.
 - Use `uv run firstresponder kill`, `kill-status`, and `kill-reset` for emergency control. Run the kill drill separately from the unattended recovery. A killed run produces a local postmortem and a summary-skip trace event.
 - The local API exposes `/docs` on port 8080. Terminal snapshots use `uv run python scripts/watch.py --trace traces/resolved.jsonl --once`.
@@ -64,6 +66,6 @@ At the default threshold, the measured error rate should trigger an alert. The a
 
 Python, FastAPI, Pydantic, HTTPX, Typer, SQLite, JSONL, and Docker Compose. `src/firstresponder/` contains the agent, `sandbox/` contains the service and traffic tools, `scripts/` contains the monitor, and `tests/` holds verification fixtures and tests.
 
-The [recorded live resolved trace](traces/resolved.jsonl) shows 8.327 seconds from intake to recovery, with 901 and 697 total tokens across its two calls. See [test results](reports/FINAL_TEST_REPORT.md), [agent behavior](AGENT.md), and [safety limitations](SAFETY.md). The terminal is the current live monitor. The planned browser dashboard, SSE, fresh-clone timing, model benchmarks, and an end-to-end video still require verification.
+The [recorded live resolved trace](traces/resolved.jsonl) shows 8.327 seconds from intake to recovery, with 901 and 697 total tokens across its two calls. See [test results](reports/FINAL_TEST_REPORT.md), [agent behavior](AGENT.md), and [safety limitations](SAFETY.md). A fresh-clone live incident, model benchmarks, and an end-to-end video still require verification.
 
 MIT licensed. Built for the Agentware 2026 hackathon.
