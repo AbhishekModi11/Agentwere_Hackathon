@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
-import { incidents, radarState, summarize } from '../src/incident.ts';
+import { incidents, incidentGraph, incidentWorkflow, radarState, summarize } from '../src/incident.ts';
 
 function load(name) {
   return readFileSync(new URL(`../../traces/${name}.jsonl`, import.meta.url), 'utf8')
@@ -44,4 +44,52 @@ test('history uses actual run records and classifies the logged injection', () =
   assert.equal(hostile.category, 'Security-related inputs');
   assert.equal(hostile.applied, undefined);
   assert.equal(hostile.confirmed, false);
+});
+
+test('the five stages separate authorized rollback from measured recovery', () => {
+  const steps = incidentWorkflow(summarize(resolved), true);
+  assert.deepEqual(steps.map(step => step.label), ['Detect', 'Understand', 'Investigate', 'Recover', 'Verify']);
+  assert.ok(steps.every(step => step.status === 'complete'));
+  assert.match(steps[3].detail, /Policy authorized.*Rollback to v1 executed/);
+  assert.match(steps[4].detail, /→ 0%/);
+  const missingProof = resolved.filter(event => event.status !== 'recovered');
+  assert.deepEqual(incidentWorkflow(summarize(missingProof), true).slice(3).map(step => step.status), ['complete', 'unverified']);
+});
+
+test('an escalation records abstention and a kill marks the interrupted stage', () => {
+  const abstention = incidentWorkflow(summarize(escalated), true);
+  assert.equal(abstention[3].status, 'skipped');
+  assert.match(abstention[3].detail, /Abstained/);
+  assert.equal(abstention[4].status, 'skipped');
+  const interrupted = incidentWorkflow(summarize(load('killed')), true);
+  assert.ok(interrupted.some(step => step.status === 'stopped'));
+  assert.ok(!interrupted.some(step => step.status === 'current'));
+});
+
+test('a disconnected workflow pauses the active stage without rewriting recorded facts', () => {
+  const cutoff = resolved.findIndex(event => event.type === 'hypothesis');
+  const snapshot = summarize(resolved.slice(0, cutoff + 1));
+  const stages = incidentWorkflow(snapshot, false);
+  assert.equal(stages[0].status, 'complete');
+  assert.match(stages[1].detail, /Preliminary/);
+  assert.equal(stages[2].status, 'paused');
+  assert.ok(!stages.some(step => step.status === 'current'));
+});
+
+test('the evidence graph joins real cited results, policy, and the measured outcome', () => {
+  const graph = incidentGraph(summarize(resolved));
+  assert.ok(graph.nodes.find(node => node.id === 'outcome').detail.includes('0%'));
+  assert.ok(graph.links.some(link => link.to === 'hypothesis' && link.label === 'Cited evidence'));
+  assert.ok(graph.links.some(link => link.from === 'policy' && link.to === 'outcome'));
+  for (const link of graph.links) {
+    assert.ok(graph.nodes.some(node => node.id === link.from));
+    assert.ok(graph.nodes.some(node => node.id === link.to));
+  }
+});
+
+test('an escalated or empty trace does not invent an authorized action or dependency', () => {
+  assert.deepEqual(incidentGraph(summarize([])), {nodes: [], links: []});
+  const graph = incidentGraph(summarize(escalated));
+  assert.equal(graph.links.some(link => link.label === 'Action executed'), false);
+  assert.ok(graph.nodes.some(node => node.id === 'outcome'));
 });

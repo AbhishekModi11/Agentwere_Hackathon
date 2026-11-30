@@ -71,6 +71,65 @@ export function radarState(connected: boolean, killed: boolean | null, state: st
   return state;
 }
 
+type StepStatus = 'complete' | 'current' | 'pending' | 'paused' | 'stopped' | 'skipped' | 'unverified';
+type WorkflowStep = { label: string; status: StepStatus; detail: string };
+
+export function incidentWorkflow(item: ReturnType<typeof summarize>, connected: boolean, stopped = false): WorkflowStep[] {
+  const terminal = item.end !== undefined;
+  const killed = item.status === 'KILLED' || (stopped && !terminal);
+  const current: StepStatus = killed ? 'stopped' : connected ? 'current' : 'paused';
+  const observed = item.run.some(event => event.type === 'observation' && Array.isArray(event.args?.evidence_ids));
+  const review = item.run.some(event => event.type === 'approval_requested') || item.status === 'AWAITING_APPROVAL';
+  const state = item.status;
+  const activeStates = ['STARTED', 'INVESTIGATING', 'VERIFYING', 'PROPOSING', 'AWAITING_APPROVAL', 'ACTING', 'CONFIRMING'];
+  const phase = killed ? item.run.findLast(event => activeStates.includes(event.state || ''))?.state : state;
+  const proposed = phase === 'PROPOSING' || phase === 'ACTING' || review || Boolean(item.action);
+  const investigating = phase === 'INVESTIGATING' || phase === 'VERIFYING';
+  const understanding = investigating && !observed && !item.ranked.length;
+  const confirming = phase === 'CONFIRMING';
+  const waiting: StepStatus = terminal || killed ? 'skipped' : 'pending';
+
+  return [
+    {
+      label: 'Detect',
+      status: item.start ? 'complete' : item.id ? 'unverified' : current,
+      detail: item.start ? `${item.service || 'Service unavailable'} · ${date(item.start.ts)}`
+        : item.id ? 'Alert event unavailable in this trace window'
+        : connected && !stopped ? 'Waiting for an alert' : stopped ? 'Emergency stop engaged' : 'Trace stream unavailable',
+    },
+    {
+      label: 'Understand',
+      status: item.ranked.length ? 'complete' : understanding ? current : waiting,
+      detail: item.cause ? `${item.verified ? 'Verified' : 'Preliminary'} · ${item.cause}`
+        : item.ranked.length ? 'Hypothesis recorded without a cause' : 'No hypothesis recorded',
+    },
+    {
+      label: 'Investigate',
+      status: item.verified ? 'complete' : investigating && !understanding && (!terminal || killed) ? current
+        : observed && terminal ? 'unverified' : waiting,
+      detail: item.verified ? 'Hypothesis checked against independent evidence'
+        : observed ? 'Evidence collected · hypothesis unverified' : 'No evidence check recorded',
+    },
+    {
+      label: 'Recover',
+      status: item.applied ? 'complete' : killed && proposed ? 'stopped'
+        : terminal && item.action ? 'unverified' : terminal ? waiting : proposed ? current : waiting,
+      detail: item.applied ? `${item.authorization} · Rollback to ${item.target || item.version || 'recorded target'} executed`
+        : item.action ? 'Rollback attempted · execution unconfirmed'
+        : terminal && state === 'ESCALATED' ? `Abstained · ${title(item.end?.reason || 'escalated')}`
+        : killed ? 'Stopped before rollback'
+        : review ? 'Awaiting authenticated approval' : 'No rollback recorded',
+    },
+    {
+      label: 'Verify',
+      status: item.confirmed ? 'complete' : terminal && (item.applied || state === 'RESOLVED') ? 'unverified'
+        : confirming && (!terminal || killed) ? current : waiting,
+      detail: item.confirmed ? `Measured error rate · ${percent(item.before?.value)} → ${percent(item.after?.value)}`
+        : confirming ? 'Checking post-action service health' : 'No linked recovery measurement',
+    },
+  ];
+}
+
 export function escalationAdvice(reason = '') {
   if (reason.includes('injection')) return 'Inspect the flagged input and verify the alert with a trusted source.';
   if (reason.includes('evidence') || reason.includes('hypothesis')) return 'Check whether logs, metrics and deployment records agree before authorizing a change.';
@@ -79,4 +138,44 @@ export function escalationAdvice(reason = '') {
   if (reason.startsWith('llm_')) return 'Check provider availability and model configuration.';
   if (reason.includes('rollback') || reason.includes('recover')) return 'Check the deployed version and current error rate before attempting another change.';
   return 'Review the evidence and postmortem before taking action.';
+}
+
+export function incidentGraph(item: ReturnType<typeof summarize>) {
+  if (!item.id) return {nodes: [], links: []};
+  const nodes: {id: string; label: string; detail: string; event?: Trace}[] = [];
+  const links: {from: string; to: string; label: string}[] = [];
+  const connect = (from: string, to: string, label: string) => links.push({from, to, label});
+  nodes.push({id: 'service', label: item.service || 'Recorded incident', detail: item.version ? `Last observed version ${item.version}` : 'Deployment version unavailable', event: item.start});
+  const sources = [
+    ['metrics', 'Error rate', 'read_metrics'],
+    ['logs', 'Application logs', 'read_logs'],
+    ['deployments', 'Deployments', 'list_deploys'],
+    ['diff', 'Deployment diff', 'get_deploy_diff'],
+  ];
+  const hypothesis = item.run.findLast(event => event.type === 'hypothesis');
+  const refs = new Set([
+    ...(Array.isArray(item.ranked[0]?.evidence_ids) ? item.ranked[0].evidence_ids : []),
+    ...(Array.isArray(item.verified?.args?.evidence_ids) ? item.verified.args.evidence_ids : []),
+  ]);
+  for (const [id, label, tool] of sources) {
+    const results = item.run.filter(event => event.type === 'tool_result' && event.tool === tool && event.status === 'ok');
+    const event = results.find(result => refs.has(result.result_ref)) || results[0];
+    if (!event) continue;
+    nodes.push({id, label, detail: event.result_ref ? `Evidence ${event.result_ref.slice(0, 10)}` : 'Recorded tool result', event});
+    connect('service', id, 'Observed evidence');
+    if (hypothesis && results.some(result => refs.has(result.result_ref))) connect(id, 'hypothesis', 'Cited evidence');
+  }
+  if (hypothesis) nodes.push({id: 'hypothesis', label: 'Hypothesis', detail: item.verified ? `Verified · ${item.cause || 'Cause unavailable'}` : `Preliminary · ${item.cause || 'Cause unavailable'}`, event: hypothesis});
+  const policy = item.run.findLast(event => ['policy_auto_approved', 'approval_requested', 'approval_granted', 'approval_denied', 'approval_expired', 'policy_blocked'].includes(event.type));
+  if (policy) {
+    nodes.push({id: 'policy', label: 'Policy decision', detail: title(policy.type), event: policy});
+    if (item.verified && hypothesis) connect('hypothesis', 'policy', 'Decision after verification');
+  }
+  const outcome = item.recovery || item.end;
+  if (outcome) {
+    nodes.push({id: 'outcome', label: 'Outcome', detail: item.confirmed ? `Measured recovery · ${percent(item.after?.value)}` : title(item.end?.reason || item.status), event: outcome});
+    if (policy && item.action && item.applied) connect('policy', 'outcome', 'Action executed');
+    else if (item.end) connect('service', 'outcome', 'Recorded outcome');
+  }
+  return {nodes, links};
 }

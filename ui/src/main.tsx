@@ -3,7 +3,7 @@ import { createRoot } from 'react-dom/client';
 import { Bar, BarChart, CartesianGrid, Line, LineChart, ReferenceLine, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 import './style.css';
 
-import { date, duration, escalationAdvice, incidents, money, percent, radarState, summarize, title, words, type Fields, type Trace } from './incident';
+import { date, duration, escalationAdvice, incidents, incidentGraph, incidentWorkflow, money, percent, radarState, summarize, title, words, type Fields, type Trace } from './incident';
 
 type Approval = { id: string; run_id: string; tool: string; args: Fields; risk: string };
 type Artifacts = { postmortem: string | null; summary: string | null };
@@ -27,15 +27,16 @@ function App() {
   const [artifactError, setArtifactError] = useState('');
   const [busy, setBusy] = useState(false);
   const [page, setPage] = useState<Page>('Command Center');
+  const [focused, setFocused] = useState('');
   const [startup, setStartup] = useState(true);
   const [replay, setReplay] = useState<number | null>(null);
   const [playing, setPlaying] = useState(false);
-  const [now, setNow] = useState(Date.now());
+
 
   useEffect(() => {
     const timeout = window.setTimeout(() => setStartup(false), 1650);
-    const interval = window.setInterval(() => setNow(Date.now()), 1000);
-    return () => { window.clearTimeout(timeout); window.clearInterval(interval); };
+
+    return () => { window.clearTimeout(timeout); };
   }, []);
 
   useEffect(() => {
@@ -201,41 +202,23 @@ function App() {
     </div>
   );
 
-  return <div className="app-shell">
-    {startup && <div className="startup" aria-hidden="true"><Radar state="WAITING" opening /><strong>First Responder</strong></div>}
+  return <div className="app-shell workspace-shell">
+    {startup && <div className="startup"><Radar state="WAITING" opening /><strong>First Responder</strong><span>Detect. Investigate. Recover. Verify.</span><button onClick={() => setStartup(false)}>Skip</button></div>}
     <aside className="sidebar">
       <div className="brand"><div className="brand-mark"><Radar state="DISCONNECTED" /></div><div>First Responder<span>Incident operations</span></div></div>
-      <nav aria-label="Dashboard sections">{PAGES.map(([name, icon]) => <button type="button" key={name} aria-current={name === page ? 'page' : undefined} onClick={() => switchPage(name)}>
+      <nav aria-label="Dashboard sections">{PAGES.map(([name, icon]) => <button type="button" key={name} title={name} aria-label={name} aria-current={name === page ? 'page' : undefined} onClick={() => switchPage(name)}>
         <Icon name={icon} /><span>{name}</span>
       </button>)}</nav>
       <div className="sidebar-status"><span className={`signal ${live ? 'online' : ''}`} />{live ? 'Trace stream connected' : connection}</div>
     </aside>
     <main className="workspace">
-      <header className="page-header"><div><h1>{page}</h1></div><div className="connection" role="status"><span className={`signal ${live ? 'online' : ''}`} />{connection}</div></header>
-      {page === 'Command Center' && <>
-        {stats}
-        <div className="command-grid">
-          <Card title="Response radar" className="radar-card" detail={current.service || undefined}>
-            <Radar state={state} />
-            <div className={`status status-${state.toLowerCase()}`}>{RADAR_LABELS[state] || title(state)}</div>
-          </Card>
-          <Card title="Latest incident" className="summary-card" action={current.id ? <button className="quiet" onClick={() => inspect(current.id)}>Inspect incident →</button> : undefined}>
-            {current.id ? <><div className="incident-heading"><h3>{current.category === 'Unknown causes' ? 'Incident detected' : current.category}</h3><span className={`status status-${current.status.toLowerCase()}`}>{title(current.status)}</span></div>
-              <div className="summary-meta"><span>Detected <strong>{date(current.start?.ts)}</strong></span><span>Deployment <strong>{current.version || 'Unavailable'}</strong></span></div>
-              <dl className="summary-list">
-                <div><dt>Cause</dt><dd>{current.verified && current.cause ? current.cause : 'No verified cause'}</dd></div>
-                <div><dt>Action</dt><dd>{actionLabel(current)}</dd></div>
-                <div><dt>Outcome</dt><dd>{outcomeLabel(current)}</dd></div>
-              </dl>
-              <div className="summary-meta bottom"><span>{current.end ? 'Elapsed' : 'Running for'} <strong>{duration(current.elapsed ?? (!current.end && current.start && live ? Math.max(0, (now - Date.parse(current.start.ts)) / 1000) : undefined))}</strong></span><span>Estimated cost <strong>{current.tokens ? money(current.cost) : 'Unavailable'}</strong></span></div>
-            </> : <p className="empty">{live ? 'Waiting for the first recorded incident.' : 'Connect to the trace stream to see incidents.'}</p>}
-          </Card>
-        </div>
-        <div className="split-grid"><Recovery item={proof} historical={proof.id !== current.id} /><EvidenceMap item={current} /></div>
-        <div className="split-grid">{controls(false)}<Card title="Safety decisions">
-          {current.id ? <><span className="chip">{current.authorization}</span><p className="muted">{current.confirmed ? 'Measured recovery recorded.' : current.status === 'ESCALATED' ? escalationAdvice(current.end?.reason) : 'No measured recovery recorded.'}</p><button className="quiet" onClick={() => switchPage('Safety Center')}>View safety events →</button></> : <p className="muted">No incident safety decisions recorded.</p>}
-        </Card></div>
-      </>}
+      <header className="page-header"><div className="workspace-title"><span>First Responder</span><h1>{page}</h1></div><div className="connection" role="status"><span className={`signal ${live ? 'online' : ''}`} />{connection}</div></header>
+      {page === 'Command Center' && <IncidentWorkspace
+        current={current} focused={history.find(item => item.id === focused) || current}
+        proof={proof} history={history} state={state} live={live} stopped={stop === true}
+        alerts={alerts} safety={safety} controls={controls(false)}
+        onFocus={setFocused} onInspect={inspect} onEscalations={() => switchPage('Escalations')}
+      />}
       {page === 'Alert Center' && <Card title="Alert history" detail={`${alerts.length} recorded`}>
         <EventList events={alerts} onInspect={id => { if (history.some(item => item.id === id)) inspect(id); }} empty="No alerts recorded in this trace window." />
       </Card>}
@@ -331,14 +314,18 @@ function Icon({name}: {name: string}) {
   return <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d={paths[name]} /></svg>;
 }
 
-function Radar({state, opening = false}: {state: string; opening?: boolean}) {
+function Radar({state, opening = false, instrument = false}: {state: string; opening?: boolean; instrument?: boolean}) {
   return <svg aria-hidden="true" className={`radar radar-${state.toLowerCase()}${opening ? ' radar-opening' : ''}`} viewBox="0 0 200 200">
     <circle className="radar-floor" cx="100" cy="100" r="83" />
     {[22, 43, 64, 83].map(r => <circle className="radar-ring" cx="100" cy="100" r={r} key={r} />)}
     <path className="radar-axis" d="M17 100h166M100 17v166" />
+    {instrument && <g className="radar-graticule">
+      {[0, 30, 60, 90, 120, 150].map(angle => <path key={angle} d="M17 100h166" transform={`rotate(${angle} 100 100)`} />)}
+      <circle cx="100" cy="100" r="89" /><circle cx="100" cy="100" r="73" />
+    </g>}
     <g className="radar-sweep"><path d="M100 100 100 17A83 83 0 0 1 147 32Z" /><path className="radar-beam" d="M100 100V18" /></g>
     <circle className="radar-pulse" cx="100" cy="100" r="42" />
-    <circle className="radar-node" cx="129" cy="69" r="3" /><circle className="radar-node node-two" cx="70" cy="121" r="3" /><circle className="radar-node node-three" cx="147" cy="126" r="2.5" />
+    {!instrument && <><circle className="radar-node" cx="129" cy="69" r="3" /><circle className="radar-node node-two" cx="70" cy="121" r="3" /><circle className="radar-node node-three" cx="147" cy="126" r="2.5" /></>}
     <circle className="radar-core" cx="100" cy="100" r="5" />
     {state === 'RECOVERED' && <path className="radar-check" d="m83 100 11 11 22-25" />}
     {state === 'KILLED' && <path className="radar-check" d="M94 85v30m12-30v30" />}
@@ -365,6 +352,24 @@ function outcomeLabel(item: Incident) {
   if (item.end?.reason) return title(item.end.reason);
   if (item.applied) return 'Rollback executed · recovery unverified';
   return item.id ? title(item.status) : 'Unavailable';
+}
+
+function IncidentJourney({item, connected, stopped}: {item: Incident; connected: boolean; stopped: boolean}) {
+  const steps = incidentWorkflow(item, connected, stopped);
+  const labels = {
+    complete: 'Complete', current: 'Current', pending: 'Pending', paused: 'Connection unavailable',
+    stopped: 'Stopped', skipped: 'Not reached', unverified: 'Unverified',
+  };
+  const icons = ['alert', 'layers', 'history', 'shield', 'chart'];
+  return <Card title="Incident workflow" className="journey-card">
+    <ol className="incident-journey">
+      {steps.map((step, index) => <li key={step.label} className={`journey-${step.status}`} aria-current={step.status === 'current' ? 'step' : undefined}>
+        <div className="journey-heading"><span className="journey-icon"><Icon name={icons[index]} /></span><strong>{step.label}</strong></div>
+        <span className="journey-state">{labels[step.status]}</span>
+        <p>{step.detail}</p>
+      </li>)}
+    </ol>
+  </Card>;
 }
 
 function Recovery({item, historical = false}: {item: Incident; historical?: boolean}) {
@@ -428,3 +433,132 @@ function EventList({events, empty, onInspect}: {events: Trace[]; empty: string; 
 }
 
 createRoot(document.getElementById('root')!).render(<StrictMode><App /></StrictMode>);
+
+
+type WorkspaceProps = {
+  current: Incident; focused: Incident; proof: Incident; history: Incident[];
+  state: string; live: boolean; stopped: boolean; alerts: Trace[]; safety: Trace[];
+  controls: React.ReactNode; onFocus: (id: string) => void; onInspect: (id: string) => void;
+  onEscalations: () => void;
+};
+
+function IncidentWorkspace(props: WorkspaceProps) {
+  const {current, focused, proof, history, state, live, stopped, alerts, safety, controls, onFocus, onInspect, onEscalations} = props;
+  const [view, setView] = useState<'radar' | 'graph'>('radar');
+  const outcomes = [
+    ['Resolved', 'RESOLVED', 'teal'], ['Escalated', 'ESCALATED', 'amber'],
+    ['Killed', 'KILLED', 'red'], ['Failed', 'FAILED', 'red'],
+  ];
+  const activeCount = history.filter(item => !item.end).length;
+  const recovery = focused.action || focused.confirmed ? focused : proof;
+  return <div className="operations">
+    <header className="operation-context">
+      <div><span className="context-label">Incident operations</span><h2>{focused.service || 'Service awaiting evidence'}</h2>
+        <span className="context-meta">{focused.id ? `${focused.id.slice(0, 12)} · ${date(focused.start?.ts)}` : 'No incident received in this trace window'}</span></div>
+      <div className="context-facts"><span className={`status status-${focused.status.toLowerCase()}`}>{title(focused.status)}</span>
+        <span>{focused.version ? `Observed ${focused.version}` : 'Version unavailable'}</span><span>{duration(focused.elapsed)}</span></div>
+    </header>
+    <IncidentJourney item={focused} connected={live} stopped={stopped} />
+    <div className="operation-grid">
+      <aside className="operation-rail">
+        <Card title="Alert activity" detail={`${alerts.length} in trace`}>
+          <div className="activity-total"><strong>{activeCount}</strong><span>Active incidents</span></div>
+          <dl className="outcome-rows">{outcomes.map(([label, outcome, tone]) => <div key={outcome}><dt><span className={`outcome-dot ${tone}`} />{label}</dt><dd>{history.filter(item => item.status === outcome).length}</dd></div>)}</dl>
+          <div className="compact-events"><EventList events={alerts.slice(0, 4)} empty="No alert events recorded." /></div>
+        </Card>
+        <Card title="Recent incidents">
+          {history.length ? <ul className="rail-incidents">{history.slice(0, 6).map(item => <li key={item.id}>
+            <button aria-pressed={focused.id === item.id} onClick={() => onFocus(item.id)}>
+              <strong>{item.category}</strong><small>{item.id.slice(0, 8)} · {title(item.status)}</small>
+            </button>
+          </li>)}</ul> : <p className="muted">No recorded incidents.</p>}
+          {focused.id !== current.id && <button className="quiet" onClick={() => onFocus('')}>Follow latest incident</button>}
+        </Card>
+      </aside>
+      <section className="operation-center" aria-label="Incident visualization">
+        <div className="visual-tabs" role="group" aria-label="Visualization">
+          <button aria-pressed={view === 'radar'} onClick={() => setView('radar')}><Icon name="grid" /> Response radar</button>
+          <button aria-pressed={view === 'graph'} onClick={() => setView('graph')}><Icon name="layers" /> Evidence graph</button>
+        </div>
+        {view === 'radar' ? <div className="radar-field">
+          <div className="radar-field-top"><span>Trace activity</span><span className={`status status-${state.toLowerCase()}`}>{RADAR_LABELS[state] || title(state)}</span></div>
+          <div className="radar-instrument">
+            <Radar state={state} instrument />
+            {history.slice(0, 8).map((item, index) => {
+              const angle = (index * 137.508 - 76) * Math.PI / 180;
+              const radius = index % 2 ? 28 : 34;
+              const label = `${item.category} · ${title(item.status)} · ${item.id.slice(0, 8)}`;
+              return <button key={item.id} className={`radar-contact status-${item.status.toLowerCase()}`} title={label} aria-label={label}
+                aria-pressed={focused.id === item.id} style={{left: `${50 + radius * Math.cos(angle)}%`, top: `${50 + radius * Math.sin(angle)}%`}}
+                onClick={() => onFocus(item.id)} />;
+            })}
+          </div>
+          <div className="radar-legend"><span className="teal">● Resolved</span><span className="amber">● Escalated</span><span className="red">● Killed / failed</span><span>● Active / other</span></div>
+        </div> : <EvidenceGraph key={focused.id} item={focused} />}
+      </section>
+      <aside className="operation-inspector" aria-label="Incident inspector">
+        <Card title="Incident inspector" detail={focused.id.slice(0, 8)}>
+          <dl className="inspector-details">
+            <div><dt>Cause</dt><dd>{focused.cause ? `${focused.verified ? 'Verified' : 'Preliminary'} · ${focused.cause}` : 'No hypothesis recorded'}</dd></div>
+            <div><dt>Action</dt><dd>{actionLabel(focused)}</dd></div>
+            <div><dt>Outcome</dt><dd>{outcomeLabel(focused)}</dd></div>
+            <div><dt>Policy</dt><dd>{focused.authorization}</dd></div>
+          </dl>
+          <div className="actions">
+            {focused.id && <button className="quiet" onClick={() => onInspect(focused.id)}>Open incident →</button>}
+            <button className="quiet" onClick={onEscalations}>Approval queue →</button>
+          </div>
+        </Card>
+        {controls}
+      </aside>
+    </div>
+    <div className="operation-bottom">
+      <Recovery item={recovery} historical={recovery.id !== focused.id} />
+      <Card title="Investigation activity" detail={focused.id.slice(0, 8)}>
+        <EventList events={focused.run.filter(event => event.type !== 'tool_call').slice(-8).reverse()} empty="No incident events recorded." />
+      </Card>
+      <Card title="Safety activity"><EventList events={safety.slice(-6).reverse()} empty="No safety events recorded." /></Card>
+    </div>
+  </div>;
+}
+
+const GRAPH_POSITIONS: Record<string, [number, number]> = {
+  service: [11, 48], metrics: [34, 16], logs: [34, 37], deployments: [34, 60], diff: [34, 82],
+  hypothesis: [57, 28], policy: [76, 48], outcome: [89, 75],
+};
+
+function EvidenceGraph({item}: {item: Incident}) {
+  const {nodes, links} = incidentGraph(item);
+  const [selected, setSelected] = useState('service');
+  const node = nodes.find(entry => entry.id === selected);
+  if (!nodes.length) return <p className="empty graph-empty">No incident evidence available.</p>;
+  return <div className="evidence-graph">
+    <div className="graph-scroll"><div className="graph-canvas" aria-label="Recorded incident relationships">
+      <svg viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">
+        {links.map(link => {
+          const [x1, y1] = GRAPH_POSITIONS[link.from];
+          const [x2, y2] = GRAPH_POSITIONS[link.to];
+          const middle = (x1 + x2) / 2;
+          return <path key={`${link.from}-${link.to}`} className={selected === link.from || selected === link.to ? 'edge-selected' : ''}
+            d={`M ${x1} ${y1} C ${middle} ${y1}, ${middle} ${y2}, ${x2} ${y2}`} vectorEffect="non-scaling-stroke" />;
+        })}
+      </svg>
+      {nodes.map(entry => {
+        const [x, y] = GRAPH_POSITIONS[entry.id];
+        return <button key={entry.id} className={`graph-node graph-${entry.id}`} aria-pressed={selected === entry.id}
+          style={{left: `${x}%`, top: `${y}%`}} onClick={() => setSelected(entry.id)}>
+          <span className="graph-node-mark" /><span>{entry.label}</span>
+        </button>;
+      })}
+    </div></div>
+    {node && <section className="graph-description" aria-live="polite">
+      <h3>{node.label}</h3><p>{node.detail}</p>
+      {links.some(link => link.from === selected || link.to === selected) && <ul>
+        {links.filter(link => link.from === selected || link.to === selected).map(link => <li key={`${link.from}-${link.to}`}>
+          {link.label} · {nodes.find(entry => entry.id === (link.from === selected ? link.to : link.from))?.label}
+        </li>)}
+      </ul>}
+      {node.event && <details><summary>Recorded event #{node.event.seq}</summary><pre>{JSON.stringify(node.event.evidence || node.event.args || node.event, null, 2)}</pre></details>}
+    </section>}
+  </div>;
+}
