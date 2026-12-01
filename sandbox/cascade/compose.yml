@@ -1,0 +1,48 @@
+services:
+  database:
+    <<: &node
+      image: python:3.12-slim
+      command: ["python", "/lab/service.py"]
+      volumes:
+        - ./service.py:/lab/service.py:ro
+        - cascade-data:/data
+    environment: { ROLE: database }
+  generator:
+    <<: *node
+    environment: { ROLE: generator }
+    depends_on: [database]
+  distributor:
+    <<: *node
+    environment:
+      ROLE: distributor
+      CASCADE_CONTROL_TOKEN: "${CASCADE_CONTROL_TOKEN:?Set CASCADE_CONTROL_TOKEN}"
+      CASCADE_RECOVERY_TOKEN: "${CASCADE_RECOVERY_TOKEN:?Set CASCADE_RECOVERY_TOKEN}"
+    ports: ["127.0.0.1:18080:8000"]
+    depends_on: [database, generator]
+  proxy1:
+    <<: *node
+    environment: { ROLE: proxy1 }
+  proxy2:
+    <<: *node
+    environment: { ROLE: proxy2 }
+  proxy3:
+    <<: *node
+    environment: { ROLE: proxy3 }
+  authentication:
+    <<: *node
+    environment: { ROLE: authentication }
+    depends_on: [proxy1, proxy2, proxy3]
+  application:
+    <<: *node
+    environment: { ROLE: application }
+    depends_on: [authentication]
+  monitoring:
+    <<: *node
+    environment: { ROLE: monitoring }
+    depends_on: [application]
+  traffic:
+    <<: *node
+    environment: { ROLE: traffic }
+    depends_on: [application]
+volumes:
+  cascade-data:

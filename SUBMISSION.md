@@ -1,17 +1,27 @@
-# Agentware 2026 submission draft
+# Final project selection
 
-**First Responder**
+**First Responder — Configuration Cascade Recovery**
 
-Track 5, Developer Workflow
+Agentware 2026 · Track 5, Developer Workflow
 
-Investigate independently. Remediate responsibly. Verify recovery.
+First Responder investigates and recovers a configuration cascade in an isolated Docker sandbox. A metadata visibility change produces a 240-entry candidate for a proxy service with a 200-feature limit. The guardian rejects the bad configuration by default. A deliberate sandbox test bypass demonstrates why that guard matters: proxy replicas return HTTP 503, and the failure propagates to authentication and the application API.
 
-On-call engineers often need to join alerts, logs and deployment information before they can decide if a rollback is justified. First Responder gathers that evidence for one sandbox service, asks Groq for structured hypotheses, independently verifies the cause, and uses a deterministic gateway to approve, hold, or reject the proposed remediation. It checks measured recovery and creates a trace-derived postmortem.
+The agent checks observed HTTP failures, generator diagnostics, and the configuration registry before proposing a typed rollback. The existing gateway and policy authorize recovery for one logical proxy service. The controller pauses distribution, quarantines the candidate, restores one canary, checks its HTTP and security responses, then restores the remaining replicas. The downstream services are verified through actual HTTP probes. A failed canary stops the rollout and leaves distribution paused.
 
-The system uses FastAPI, Docker Compose, SQLite, and an append-only JSONL trace. Local control routes offer single-use human approvals and an emergency stop. The terminal monitor shows state, cost and approvals. Mock notifications stay on the host. The final live verification resolved a real sandbox rollback in 7.011 seconds after intake, with measured error rate falling from 48.75% to 0.0%. The agent generated a postmortem and mock notification. The test report separates local fixtures from the actual Groq run.
+## Verified demo evidence
 
-The main engineering challenge was preventing model or log content from acquiring write authority. Schema validation, exact action binding, deterministic policy and a measured recovery step contain that execution path. A browser dashboard streams trace events and offers authenticated operator controls. Future work includes more services within explicit blast-radius rules and broader adversarial verification.
+- The guardian blocked the 240-entry candidate while the application stayed healthy.
+- With the controlled bypass, the proxy and application returned HTTP 503.
+- One dashboard-triggered incident resolved automatically, the application returned HTTP 200, and the dashboard served a trace-derived postmortem.
+- A failed canary escalated, with the remaining replicas unchanged.
+- A containment attempt using the operator credential returned HTTP 401.
 
-- GitHub repository: https://github.com/AbhishekModi11/Agentwere_Hackathon
-- Demonstration video: pending recording and upload
-- Submission confirmation: pending external submission
+The cascade scenario uses deterministic verification of sandbox evidence. It makes no live model calls. The original demo remains available separately and includes the recorded Groq recovery in [the original resolved trace](traces/resolved.jsonl).
+
+## Final demo
+
+- Local dashboard: http://127.0.0.1:18081/cascade
+- [Reproduction instructions](sandbox/cascade/README.md)
+- Development branch: `codex/cloudflare-configuration-cascade`
+- Original project repository: https://github.com/AbhishekModi11/Agentwere_Hackathon
+- Recording and submission receipt: pending

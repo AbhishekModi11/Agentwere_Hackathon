@@ -2,6 +2,7 @@ import { StrictMode, useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { Bar, BarChart, CartesianGrid, Line, LineChart, ReferenceLine, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 import './style.css';
+import { CascadePanel } from './CascadePanel';
 
 import { date, duration, escalationAdvice, incidents, incidentGraph, incidentWorkflow, money, percent, radarState, summarize, title, words, type Fields, type Trace } from './incident';
 
@@ -213,6 +214,7 @@ function App() {
     </aside>
     <main className="workspace">
       <header className="page-header"><div className="workspace-title"><span>First Responder</span><h1>{page}</h1></div><div className="connection" role="status"><span className={`signal ${live ? 'online' : ''}`} />{connection}</div></header>
+      {page === 'Command Center' && new URLSearchParams(window.location.search).get('scenario') === 'cascade' && <CascadePanel token={token} />}
       {page === 'Command Center' && <IncidentWorkspace
         current={current} focused={history.find(item => item.id === focused) || current}
         proof={proof} history={history} state={state} live={live} stopped={stop === true}
