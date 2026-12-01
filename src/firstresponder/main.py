@@ -41,6 +41,7 @@ def create_app(
     approvals: ApprovalQueue | None = None,
     on_run_ended: Callable[[str], Awaitable[None]] | None = None,
     trace_path: Path | None = None,
+    postmortem_directory: Path = Path("out/postmortems"),
 ) -> FastAPI:
     """Wire the intake routes and manage callback tasks (R1)."""
     killswitch = (
@@ -104,7 +105,9 @@ def create_app(
                 value not in "0123456789abcdef" for value in run_id
             ):
                 raise HTTPException(404, "Unknown incident")
-            return await asyncio.to_thread(_read_artifacts, run_id)
+            return await asyncio.to_thread(
+                _read_artifacts, run_id, postmortem_directory
+            )
 
         dashboard = Path("ui/dist")
         if dashboard.is_dir():
@@ -185,12 +188,14 @@ def create_app(
     return app
 
 
-def _read_artifacts(run_id: str) -> dict[str, str | None]:
+def _read_artifacts(
+    run_id: str, postmortem_directory: Path = Path("out/postmortems")
+) -> dict[str, str | None]:
     """Read the bounded local reporter output for one incident (R8, R10)."""
     postmortem = None
     summary = None
     try:
-        with (Path("out/postmortems") / f"{run_id}.md").open(encoding="utf-8") as file:
+        with (postmortem_directory / f"{run_id}.md").open(encoding="utf-8") as file:
             postmortem = file.read(65536)
     except FileNotFoundError:
         pass
